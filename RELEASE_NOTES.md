@@ -3,8 +3,8 @@
 Aplicación ligera en colores morado y negro para ver doramas y películas en Sub Español, sin anuncios invasivos ni apps externas.
 
 ### ¿Qué incluye esta actualización?
-- **Nuevo logo oficial**: diseño renovado de cristal violeta y luna creciente tanto en el ícono de Android como dentro de la app.
-- **Reproductor optimizado y controles completos**: reproducción corregida en los servidores (LixPlay HD, DoodStream y MoonStream) con botones de `-10s`, `Play/Pausa`, `+10s`, `Audio`, `Velocidad`, `Recargar` y `Pantalla completa`.
+- **Nuevo logo oficial de doramas**: emblema de cristal violeta y flores de cerezo (sakura) tanto en el ícono de Android como dentro de la app.
+- **Reproductor optimizado y barra de tiempo**: reproducción corregida en los servidores (LixPlay HD, DoodStream y MoonStream) con barra de progreso interactiva, reloj en vivo, `-10s`, `Play/Pausa`, `+10s`, `Audio`, `Velocidad`, `Recargar`, recuperación rápida de errores y `Pantalla completa`.
 - **Navegación de capítulos**: botones de **Cap. Anterior** y **Siguiente Cap.**, selector de episodios dentro del reproductor y soporte multi-temporada.
 - **Enlace en tiempo real**: estrenos y capítulos nuevos sincronizados directamente al actualizar o volver a Inicio.
 - **Cuenta Google mejorada**: vinculación corregida desde modo invitado (conservando tu lista e historial) y nuevo editor para cambiar tu **nombre** y **foto de perfil** (desde galería o avatares Lixdora).

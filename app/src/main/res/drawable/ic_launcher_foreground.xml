@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/img_lixdora_logo_1796708754630"
+        android:drawable="@drawable/img_lixdora_dorama_logo_1796709359210"
         android:gravity="center" />
 </layer-list>

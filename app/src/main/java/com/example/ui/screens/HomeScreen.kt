@@ -286,7 +286,7 @@ fun HomeScreen(
                     border = BorderStroke(1.dp, ElectricViolet.copy(alpha = 0.7f))
                 ) {
                     Image(
-                        painter = painterResource(id = R.drawable.img_lixdora_logo_1796708754630),
+                        painter = painterResource(id = R.drawable.img_lixdora_dorama_logo_1796709359210),
                         contentDescription = "Lixdora",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()

@@ -9,6 +9,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -57,6 +58,9 @@ import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -64,8 +68,11 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -106,7 +113,9 @@ import com.example.ui.theme.PlumSurface
 import com.example.ui.theme.SoftLavender
 import com.example.ui.theme.SuccessMint
 import com.example.ui.theme.TextSecondary
+import kotlinx.coroutines.delay
 import java.io.ByteArrayInputStream
+import java.util.Locale
 
 private val AD_BLOCK_HOST_FRAGMENTS = listOf(
     "llvpn.com",
@@ -117,14 +126,18 @@ private val AD_BLOCK_HOST_FRAGMENTS = listOf(
     "googletagmanager.com",
     "popads.net",
     "popcash.net",
+    "popunder",
     "adsterra",
     "propellerads",
     "exoclick",
     "juicyads",
     "trafficjunky",
+    "trafficstars",
+    "ero-advertising",
     "mc.yandex",
     "acscdn.com",
     "onclickalgo",
+    "onclickperformance",
     "realsrv.com",
     "highcpmgate",
     "tsyndicate.com",
@@ -136,7 +149,13 @@ private val AD_BLOCK_HOST_FRAGMENTS = listOf(
     "admaven",
     "adtng",
     "pushame",
-    "pemsrv"
+    "pushance",
+    "pemsrv",
+    "alwingulio",
+    "betterbanner",
+    "bidgear",
+    "1xbet",
+    "bet365"
 )
 
 private val KNOWN_PLAYER_HOST_FRAGMENTS = listOf(
@@ -176,15 +195,109 @@ fun PlayerScreen(
     var selectedServerIdx by remember(episodeSlug) { mutableIntStateOf(0) }
     var reloadNonce by remember(episodeSlug) { mutableIntStateOf(0) }
     var isFullscreen by remember { mutableStateOf(false) }
+    var showFullscreenOverlay by remember { mutableStateOf(true) }
     var isPaused by remember(episodeSlug) { mutableStateOf(false) }
     var isMuted by remember { mutableStateOf(false) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
+
+    var pageProgress by remember(episodeSlug, selectedServerIdx, reloadNonce) { mutableIntStateOf(0) }
+    var hasWebError by remember(episodeSlug, selectedServerIdx, reloadNonce) { mutableStateOf(false) }
+    var currentPosSec by remember(episodeSlug) { mutableFloatStateOf(0f) }
+    var durationSec by remember(episodeSlug) { mutableFloatStateOf(0f) }
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubSec by remember { mutableFloatStateOf(0f) }
+
     var webViewRef by remember(episodeSlug) { mutableStateOf<WebView?>(null) }
     var customFullscreenView by remember { mutableStateOf<View?>(null) }
 
     LaunchedEffect(episodeSlug) {
         onLoadPlayback()
-        onSaveProgress(10_000L, 2_400_000L)
+        onSaveProgress(5_000L, 2_400_000L)
+    }
+
+    fun runVideoJs(jsBody: String, onResult: ((String) -> Unit)? = null) {
+        val wv = webViewRef ?: return
+        val wrapped = """
+            (function() {
+              function findVideo(doc) {
+                if (!doc) return null;
+                var v = doc.querySelector('video');
+                if (v) return v;
+                var frames = doc.querySelectorAll('iframe');
+                for (var i = 0; i < frames.length; i++) {
+                  try {
+                    var inner = findVideo(frames[i].contentDocument || frames[i].contentWindow.document);
+                    if (inner) return inner;
+                  } catch (e) {}
+                }
+                return null;
+              }
+              var video = findVideo(document);
+              if (video) {
+                $jsBody
+              }
+              return '';
+            })();
+        """.trimIndent()
+        wv.evaluateJavascript(wrapped) { raw ->
+            onResult?.invoke(raw.orEmpty())
+        }
+    }
+
+    // Poll real playback state (time, duration, paused) from <video>
+    LaunchedEffect(episodeSlug, webViewRef, selectedServerIdx, reloadNonce) {
+        var tick = 0
+        while (true) {
+            delay(2_000L)
+            tick++
+            val wv = webViewRef
+            if (wv != null && !isScrubbing) {
+                wv.evaluateJavascript(
+                    """
+                    (function() {
+                      function findVideo(doc) {
+                        if (!doc) return null;
+                        var v = doc.querySelector('video');
+                        if (v) return v;
+                        var frames = doc.querySelectorAll('iframe');
+                        for (var i = 0; i < frames.length; i++) {
+                          try {
+                            var inner = findVideo(frames[i].contentDocument || frames[i].contentWindow.document);
+                            if (inner) return inner;
+                          } catch (e) {}
+                        }
+                        return null;
+                      }
+                      var video = findVideo(document);
+                      if (!video) return '';
+                      return (video.currentTime || 0).toFixed(1) + '|' + (video.duration || 0).toFixed(1) + '|' + (video.paused ? '1' : '0');
+                    })();
+                    """.trimIndent()
+                ) { raw ->
+                    val cleaned = raw?.trim('"')?.trim().orEmpty()
+                    val parts = cleaned.split("|")
+                    if (parts.size == 3) {
+                        val pos = parts[0].toFloatOrNull()
+                        val dur = parts[1].toFloatOrNull()
+                        val pausedFlag = parts[2] == "1"
+                        if (pos != null && pos >= 0f) currentPosSec = pos
+                        if (dur != null && dur > 0f && !dur.isNaN()) durationSec = dur
+                        isPaused = pausedFlag
+                        if (tick % 5 == 0 && pos != null && dur != null && dur > 0f) {
+                            onSaveProgress((pos * 1000f).toLong(), (dur * 1000f).toLong())
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    DisposableEffect(episodeSlug) {
+        onDispose {
+            if (currentPosSec > 0f && durationSec > 0f) {
+                onSaveProgress((currentPosSec * 1000f).toLong(), (durationSec * 1000f).toLong())
+            }
+        }
     }
 
     // Toggle system bars and orientation when entering/leaving fullscreen
@@ -217,32 +330,6 @@ fun PlayerScreen(
         } else {
             onBack()
         }
-    }
-
-    fun runVideoJs(jsBody: String) {
-        val wv = webViewRef ?: return
-        val wrapped = """
-            (function() {
-              function findVideo(doc) {
-                if (!doc) return null;
-                var v = doc.querySelector('video');
-                if (v) return v;
-                var frames = doc.querySelectorAll('iframe');
-                for (var i = 0; i < frames.length; i++) {
-                  try {
-                    var inner = findVideo(frames[i].contentDocument || frames[i].contentWindow.document);
-                    if (inner) return inner;
-                  } catch (e) {}
-                }
-                return null;
-              }
-              var video = findVideo(document);
-              if (video) {
-                $jsBody
-              }
-            })();
-        """.trimIndent()
-        wv.evaluateJavascript(wrapped, null)
     }
 
     Column(
@@ -396,6 +483,10 @@ fun PlayerScreen(
                             episodeSlug = episodeSlug,
                             server = activeServer,
                             reloadNonce = reloadNonce,
+                            playbackSpeed = playbackSpeed,
+                            isMuted = isMuted,
+                            onProgressChanged = { pct -> pageProgress = pct },
+                            onLoadError = { hasWebError = true },
                             onWebViewReady = { webViewRef = it },
                             onCustomViewChanged = { view ->
                                 customFullscreenView = view
@@ -409,62 +500,187 @@ fun PlayerScreen(
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
-                    }
 
-                    // Fullscreen toggle overlay button
-                    Surface(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(10.dp)
-                            .size(40.dp),
-                        shape = CircleShape,
-                        color = ObsidianBlack.copy(alpha = 0.7f),
-                        border = BorderStroke(1.dp, PlumBorder.copy(alpha = 0.6f))
-                    ) {
-                        IconButton(
-                            onClick = { isFullscreen = !isFullscreen },
-                            modifier = Modifier.testTag("player_fullscreen_button")
-                        ) {
-                            Icon(
-                                imageVector = if (isFullscreen) Icons.Rounded.FullscreenExit
-                                else Icons.Rounded.Fullscreen,
-                                contentDescription = "Pantalla completa",
-                                tint = Color.White,
-                                modifier = Modifier.size(22.dp)
+                        // Loading indicator bar while server initializes
+                        if (pageProgress in 1..95) {
+                            LinearProgressIndicator(
+                                progress = { pageProgress / 100f },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .align(Alignment.BottomCenter)
+                                    .height(3.dp),
+                                color = ElectricViolet,
+                                trackColor = Color.Transparent
                             )
+                        }
+
+                        if (hasWebError) {
+                            Surface(
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .padding(16.dp),
+                                shape = RoundedCornerShape(14.dp),
+                                color = ObsidianBlack.copy(alpha = 0.88f),
+                                border = BorderStroke(1.dp, ElectricViolet)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Text(
+                                        text = "Este servidor tardó o falló al cargar.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = Color.White
+                                    )
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        if (servers.size > 1) {
+                                            Button(
+                                                onClick = {
+                                                    selectedServerIdx = (selectedServerIdx + 1) % servers.size
+                                                    hasWebError = false
+                                                },
+                                                colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet)
+                                            ) {
+                                                Icon(Icons.Rounded.SwapHoriz, contentDescription = null)
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("Siguiente servidor")
+                                            }
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                hasWebError = false
+                                                reloadNonce++
+                                            },
+                                            border = BorderStroke(1.dp, PlumBorder)
+                                        ) {
+                                            Text("Reintentar", color = SoftLavender)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
 
-                    // Compact next-episode quick button in fullscreen
-                    if (isFullscreen && data.nextEpisode != null) {
+                    if (isFullscreen) {
+                        // Toggle visibility button in fullscreen
                         Surface(
                             modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(14.dp)
-                                .clickable {
-                                    isFullscreen = false
-                                    onNavigateEpisode(data.nextEpisode)
-                                }
-                                .testTag("player_fullscreen_next_button"),
-                            shape = RoundedCornerShape(12.dp),
-                            color = ElectricViolet.copy(alpha = 0.9f)
+                                .align(Alignment.TopStart)
+                                .padding(12.dp)
+                                .size(38.dp),
+                            shape = CircleShape,
+                            color = ObsidianBlack.copy(alpha = 0.65f),
+                            border = BorderStroke(1.dp, PlumBorder.copy(alpha = 0.6f))
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "Siguiente Cap.",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = Color.White
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
+                            IconButton(onClick = { showFullscreenOverlay = !showFullscreenOverlay }) {
                                 Icon(
-                                    imageVector = Icons.Rounded.SkipNext,
-                                    contentDescription = "Siguiente capítulo",
+                                    imageVector = if (showFullscreenOverlay) Icons.Rounded.VisibilityOff
+                                    else Icons.Rounded.Visibility,
+                                    contentDescription = "Mostrar u ocultar controles",
                                     tint = Color.White,
                                     modifier = Modifier.size(18.dp)
                                 )
+                            }
+                        }
+                    }
+
+                    // Fullscreen toggle overlay button
+                    if (!isFullscreen || showFullscreenOverlay) {
+                        Surface(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(10.dp)
+                                .size(40.dp),
+                            shape = CircleShape,
+                            color = ObsidianBlack.copy(alpha = 0.7f),
+                            border = BorderStroke(1.dp, PlumBorder.copy(alpha = 0.6f))
+                        ) {
+                            IconButton(
+                                onClick = { isFullscreen = !isFullscreen },
+                                modifier = Modifier.testTag("player_fullscreen_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (isFullscreen) Icons.Rounded.FullscreenExit
+                                    else Icons.Rounded.Fullscreen,
+                                    contentDescription = "Pantalla completa",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // Fullscreen bottom quick-controls overlay
+                    if (isFullscreen && showFullscreenOverlay) {
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = ObsidianBlack.copy(alpha = 0.75f),
+                                border = BorderStroke(1.dp, PlumBorder)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    IconButton(onClick = {
+                                        runVideoJs("video.currentTime = Math.max(0, video.currentTime - 10);")
+                                    }) {
+                                        Icon(Icons.Rounded.Replay10, contentDescription = "-10s", tint = Color.White)
+                                    }
+                                    IconButton(onClick = {
+                                        isPaused = !isPaused
+                                        runVideoJs("if (video.paused) { video.play(); } else { video.pause(); }")
+                                    }) {
+                                        Icon(
+                                            if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                                            contentDescription = "Play/Pausa",
+                                            tint = NeonVioletGlow
+                                        )
+                                    }
+                                    IconButton(onClick = {
+                                        runVideoJs("video.currentTime = video.currentTime + 10;")
+                                    }) {
+                                        Icon(Icons.Rounded.Forward10, contentDescription = "+10s", tint = Color.White)
+                                    }
+                                }
+                            }
+
+                            if (data.nextEpisode != null) {
+                                Surface(
+                                    modifier = Modifier
+                                        .clickable {
+                                            isFullscreen = false
+                                            onNavigateEpisode(data.nextEpisode)
+                                        }
+                                        .testTag("player_fullscreen_next_button"),
+                                    shape = CircleShape,
+                                    color = ElectricViolet.copy(alpha = 0.92f)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "Siguiente Cap.",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = Color.White
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Icon(
+                                            imageVector = Icons.Rounded.SkipNext,
+                                            contentDescription = "Siguiente capítulo",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -483,6 +699,50 @@ fun PlayerScreen(
                     .verticalScroll(rememberScrollState())
                     .padding(16.dp)
             ) {
+                // Live Seek Bar when video metadata is detected
+                if (durationSec > 1f) {
+                    val displayedPos = if (isScrubbing) scrubSec else currentPosSec
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Slider(
+                            value = displayedPos.coerceIn(0f, durationSec),
+                            onValueChange = {
+                                isScrubbing = true
+                                scrubSec = it
+                            },
+                            onValueChangeFinished = {
+                                isScrubbing = false
+                                currentPosSec = scrubSec
+                                runVideoJs("video.currentTime = $scrubSec;")
+                            },
+                            valueRange = 0f..durationSec,
+                            colors = SliderDefaults.colors(
+                                thumbColor = NeonVioletGlow,
+                                activeTrackColor = ElectricViolet,
+                                inactiveTrackColor = PlumBorder
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("player_seek_slider")
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = formatSeconds(displayedPos),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SoftLavender
+                            )
+                            Text(
+                                text = formatSeconds(durationSec),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                    }
+                }
+
                 // Playback Control Bar
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
@@ -551,7 +811,10 @@ fun PlayerScreen(
                             icon = Icons.Rounded.Refresh,
                             label = "Recargar",
                             tag = "player_reload_button",
-                            onClick = { reloadNonce++ }
+                            onClick = {
+                                hasWebError = false
+                                reloadNonce++
+                            }
                         )
                     }
                 }
@@ -626,18 +889,38 @@ fun PlayerScreen(
                 Spacer(modifier = Modifier.height(18.dp))
 
                 // Server Chips
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Rounded.Hd,
-                        contentDescription = null,
-                        tint = ElectricViolet
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = stringResource(R.string.select_server),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = Color.White
-                    )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Rounded.Hd,
+                            contentDescription = null,
+                            tint = ElectricViolet
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.select_server),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = Color.White
+                        )
+                    }
+                    if (servers.size > 1) {
+                        Text(
+                            text = "Cambiar mirror",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = NeonVioletGlow,
+                            modifier = Modifier
+                                .clickable {
+                                    selectedServerIdx = (selectedServerIdx + 1) % servers.size
+                                    hasWebError = false
+                                    isPaused = false
+                                }
+                                .testTag("player_switch_next_server")
+                        )
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(8.dp))
@@ -653,6 +936,7 @@ fun PlayerScreen(
                                 selected = selected,
                                 onClick = {
                                     selectedServerIdx = index
+                                    hasWebError = false
                                     reloadNonce++
                                     isPaused = false
                                 },
@@ -738,7 +1022,7 @@ fun PlayerScreen(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Si un servidor tarda o marca error de red, selecciona otro chip arriba (LixPlay HD, DoodStream o MoonStream) o toca Recargar.",
+                            text = "Usa la barra de tiempo, -10s / +10s o cambia entre LixPlay HD, DoodStream y MoonStream sin salir de la app.",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary
                         )
@@ -746,6 +1030,18 @@ fun PlayerScreen(
                 }
             }
         }
+    }
+}
+
+private fun formatSeconds(totalSeconds: Float): String {
+    val secs = totalSeconds.toInt().coerceAtLeast(0)
+    val h = secs / 3600
+    val m = (secs % 3600) / 60
+    val s = secs % 60
+    return if (h > 0) {
+        String.format(Locale.US, "%d:%02d:%02d", h, m, s)
+    } else {
+        String.format(Locale.US, "%02d:%02d", m, s)
     }
 }
 
@@ -794,6 +1090,10 @@ private fun AdFreeWebPlayerBox(
     episodeSlug: String,
     server: VideoServer,
     reloadNonce: Int,
+    playbackSpeed: Float,
+    isMuted: Boolean,
+    onProgressChanged: (Int) -> Unit,
+    onLoadError: () -> Unit,
     onWebViewReady: (WebView) -> Unit,
     onCustomViewChanged: (View?) -> Unit
 ) {
@@ -843,13 +1143,16 @@ private fun AdFreeWebPlayerBox(
                 }
 
                 webChromeClient = object : WebChromeClient() {
+                    override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                        onProgressChanged(newProgress)
+                    }
+
                     override fun onCreateWindow(
                         view: WebView?,
                         isDialog: Boolean,
                         isUserGesture: Boolean,
                         resultMsg: Message?
                     ): Boolean {
-                        // Kill all popup/new-tab ad windows
                         return false
                     }
 
@@ -877,8 +1180,6 @@ private fun AdFreeWebPlayerBox(
                             return true
                         }
 
-                        // Allow automatic HTTP 302 mirror redirects (e.g., do7go -> playmogo),
-                        // but block user-tap click-hijack redirects to unknown off-player domains.
                         val host = request?.url?.host?.lowercase().orEmpty()
                         val isKnownPlayerHost = KNOWN_PLAYER_HOST_FRAGMENTS.any { host.contains(it) }
                         if (request?.isForMainFrame == true && request.hasGesture() && !isKnownPlayerHost) {
@@ -902,14 +1203,60 @@ private fun AdFreeWebPlayerBox(
                         return super.shouldInterceptRequest(view, request)
                     }
 
+                    override fun onReceivedError(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                        error: WebResourceError?
+                    ) {
+                        super.onReceivedError(view, request, error)
+                        if (request?.isForMainFrame == true) {
+                            onLoadError()
+                        }
+                    }
+
+                    override fun onReceivedHttpError(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                        errorResponse: WebResourceResponse?
+                    ) {
+                        super.onReceivedHttpError(view, request, errorResponse)
+                        if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 0) >= 400) {
+                            onLoadError()
+                        }
+                    }
+
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
                         view?.evaluateJavascript(
                             """
                             (function() {
-                              window.open = function() { return null; };
-                              var bad = document.querySelectorAll('#sf-overlay, .sf-overlay, ins, [class*="ad-banner"], [id*="ad-overlay"]');
-                              bad.forEach(function(el) { el.remove(); });
+                              function hardenDoc(doc) {
+                                if (!doc) return;
+                                try {
+                                  if (doc.defaultView) {
+                                    doc.defaultView.open = function() { return null; };
+                                    doc.defaultView.alert = function() {};
+                                    doc.defaultView.confirm = function() { return false; };
+                                  }
+                                  var bad = doc.querySelectorAll('#sf-overlay, .sf-overlay, ins, [class*="ad-banner"], [id*="ad-overlay"], a[target="_blank"][style*="fixed"], a[target="_blank"][style*="absolute"]');
+                                  bad.forEach(function(el) {
+                                    if (!el.querySelector('video')) el.remove();
+                                  });
+                                  var v = doc.querySelector('video');
+                                  if (v) {
+                                    v.playsInline = true;
+                                    v.playbackRate = $playbackSpeed;
+                                    v.muted = $isMuted;
+                                  }
+                                } catch (e) {}
+                              }
+                              hardenDoc(document);
+                              var frames = document.querySelectorAll('iframe');
+                              for (var i = 0; i < frames.length; i++) {
+                                try {
+                                  hardenDoc(frames[i].contentDocument || frames[i].contentWindow.document);
+                                } catch (e) {}
+                              }
                             })();
                             """.trimIndent(),
                             null
