@@ -17,6 +17,7 @@ import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -31,22 +32,17 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.credentials.CredentialManager
-import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -59,8 +55,8 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.example.R
-import com.example.auth.GoogleAuthHelper
-import com.example.data.firebase.UserSyncRepository
+import com.example.auth.SupabaseAuthRepository
+import com.example.auth.SupabaseUser
 import com.example.data.local.GuestPreferencesStore
 import com.example.data.remote.DoramasflixClient
 import com.example.ui.screens.AuthScreen
@@ -74,17 +70,8 @@ import com.example.ui.theme.DeepVioletContainer
 import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.MidnightSurface
 import com.example.ui.theme.ObsidianBlack
-import com.example.ui.theme.PlumBorder
 import com.example.ui.theme.SoftLavender
 import com.example.ui.theme.TextSecondary
-import com.google.firebase.Firebase
-import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.FirebaseUser
-import com.google.firebase.auth.auth
-import com.google.firebase.firestore.FirebaseFirestore
-import kotlinx.coroutines.channels.awaitClose
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 
@@ -117,59 +104,68 @@ private val TOP_TABS = listOf(
     TopTab(ProfileRoute, R.string.nav_profile, Icons.Rounded.Person, Icons.Outlined.PersonOutline)
 )
 
-internal fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
-    val listener = FirebaseAuth.AuthStateListener { auth ->
-        trySend(auth.currentUser)
-    }
-    addAuthStateListener(listener)
-    awaitClose { removeAuthStateListener(listener) }
-}
-
 @Composable
-fun LixdoraApp(auth: FirebaseAuth = Firebase.auth) {
+fun LixdoraApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val guestStore = remember(context) { GuestPreferencesStore(context.applicationContext) }
-    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val authRepo = remember(context) { SupabaseAuthRepository.getInstance(context.applicationContext) }
 
-    val currentUser by auth.authStateFlow()
-        .collectAsStateWithLifecycle(initialValue = auth.currentUser)
-    val isGuestMode by guestStore.isGuestMode
-        .collectAsStateWithLifecycle(initialValue = false)
+    val session by authRepo.session.collectAsStateWithLifecycle()
+    val isSessionInitialized by authRepo.isSessionInitialized.collectAsStateWithLifecycle()
+    val isAuthenticating by authRepo.isAuthenticating.collectAsStateWithLifecycle()
+    val authError by authRepo.authError.collectAsStateWithLifecycle()
+    val isGuestMode by guestStore.isGuestMode.collectAsStateWithLifecycle(initialValue = false)
 
-    LaunchedEffect(Unit) {
-        if (auth.currentUser == null) {
-            GoogleAuthHelper.attemptAutoSignIn(
-                context = context,
-                credentialManager = credentialManager,
-                onAuthSuccess = {
-                    scope.launch { guestStore.setGuestMode(false) }
-                },
-                onUnauthenticated = {},
-                scope = scope
-            )
+    LaunchedEffect(session) {
+        if (session != null && isGuestMode) {
+            guestStore.setGuestMode(false)
         }
     }
 
-    val user = currentUser
-    if (user == null && !isGuestMode) {
+    if (!isSessionInitialized) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(ObsidianBlack),
+            contentAlignment = Alignment.Center
+        ) {
+            CircularProgressIndicator(color = ElectricViolet)
+        }
+        return
+    }
+
+    val currentUser = session?.user
+    if (currentUser == null && !isGuestMode) {
         AuthScreen(
-            onAuthSuccess = {
-                scope.launch { guestStore.setGuestMode(false) }
-            },
+            isAuthenticating = isAuthenticating,
+            errorMessage = authError,
+            onGoogleSignIn = { authRepo.startGoogleSignIn(context) },
+            onClearError = authRepo::clearError,
             onContinueAsGuest = {
+                authRepo.clearError()
                 scope.launch { guestStore.setGuestMode(true) }
             }
         )
     } else {
-        val sessionKey = if (user != null) "user_${user.uid}" else "guest"
+        val sessionKey = if (currentUser != null) "user_${currentUser.id}" else "guest"
         key(sessionKey) {
             LixdoraMainShell(
                 sessionKey = sessionKey,
-                currentUser = user,
+                currentUser = currentUser,
                 guestStore = guestStore,
+                authRepo = authRepo,
+                isAuthenticating = isAuthenticating,
+                authError = authError,
+                onGoogleSignIn = { authRepo.startGoogleSignIn(context) },
+                onClearAuthError = authRepo::clearError,
                 onExitSession = {
-                    scope.launch { guestStore.setGuestMode(false) }
+                    scope.launch {
+                        if (currentUser != null) {
+                            authRepo.signOut()
+                        }
+                        guestStore.setGuestMode(false)
+                    }
                 }
             )
         }
@@ -179,26 +175,24 @@ fun LixdoraApp(auth: FirebaseAuth = Firebase.auth) {
 @Composable
 private fun LixdoraMainShell(
     sessionKey: String,
-    currentUser: FirebaseUser?,
+    currentUser: SupabaseUser?,
     guestStore: GuestPreferencesStore,
+    authRepo: SupabaseAuthRepository,
+    isAuthenticating: Boolean,
+    authError: String?,
+    onGoogleSignIn: () -> Unit,
+    onClearAuthError: () -> Unit,
     onExitSession: () -> Unit
 ) {
-    val uid = currentUser?.uid
+    val uid = currentUser?.id
     val viewModel: MainViewModel = viewModel(
         key = sessionKey,
         factory = viewModelFactory {
             initializer {
-                val app = checkNotNull(this[APPLICATION_KEY])
-                val syncRepo = if (!uid.isNullOrBlank()) {
-                    val dbId = app.getString(R.string.firestore_database_id)
-                    UserSyncRepository(FirebaseFirestore.getInstance(dbId))
-                } else {
-                    null
-                }
                 MainViewModel(
                     client = DoramasflixClient(),
                     guestStore = guestStore,
-                    syncRepository = syncRepo,
+                    authRepo = authRepo,
                     currentUserId = uid
                 )
             }
@@ -420,10 +414,13 @@ private fun LixdoraMainShell(
                                 userProfile = userProfile,
                                 localAvatarPath = localAvatarPath,
                                 isSavingProfile = isSavingProfile,
+                                isAuthenticating = isAuthenticating,
+                                authError = authError,
                                 preferredAudio = preferredAudio,
                                 onPreferredAudioChange = viewModel::setPreferredAudio,
                                 onSaveProfile = viewModel::updateProfile,
-                                onAuthSuccess = { onExitSession() },
+                                onGoogleSignIn = onGoogleSignIn,
+                                onClearAuthError = onClearAuthError,
                                 onExitSession = onExitSession
                             )
                         }
@@ -460,6 +457,7 @@ private fun LixdoraMainShell(
                                 episodeTitle = route.episodeTitle,
                                 seasonNumber = route.seasonNumber,
                                 episodeNumber = route.episodeNumber,
+                                preferredAudio = preferredAudio,
                                 playbackState = playbackState,
                                 onLoadPlayback = {
                                     viewModel.loadEpisodePlayback(

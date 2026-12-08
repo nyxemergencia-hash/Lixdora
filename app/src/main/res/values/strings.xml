@@ -1,7 +1,7 @@
 <resources>
     <string name="app_name">Lixdora</string>
     <string name="welcome_tagline">Tus doramas favoritos en Sub Español, sin anuncios y en un solo lugar.</string>
-    <string name="sign_in_google">Iniciar sesión con Google</string>
+    <string name="sign_in_google">Continuar con Google</string>
     <string name="continue_as_guest">Continuar como invitado</string>
     <string name="guest_note">Modo invitado activo: tu lista se guarda en este dispositivo</string>
     <string name="nav_home">Inicio</string>

@@ -20,6 +20,13 @@ android {
     versionCode = 2
     versionName = "1.1.0"
 
+    buildConfigField("String", "SUPABASE_URL", "\"https://etomofwuovhxejxekvwl.supabase.co\"")
+    buildConfigField(
+      "String",
+      "SUPABASE_PUBLISHABLE_KEY",
+      "\"sb_publishable_8KpP4dMyvvXqmdU8oFkzsQ_Pu4OyCVx\""
+    )
+
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
@@ -85,7 +92,7 @@ googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.W
 // This makes it easy to add them back in the future if needed.
 dependencies {
   implementation(platform(libs.androidx.compose.bom))
-  implementation(platform(libs.firebase.bom))
+  // implementation(platform(libs.firebase.bom))
   // implementation(libs.accompanist.permissions)
   implementation(libs.androidx.activity.compose)
   // implementation(libs.androidx.camera.camera2)
@@ -109,17 +116,17 @@ dependencies {
   implementation(libs.coil.compose)
   // implementation(libs.converter.moshi)
   // implementation(libs.firebase.ai)
-  implementation(libs.firebase.firestore)
+  // implementation(libs.firebase.firestore)
 
-  implementation(libs.firebase.auth)
-  implementation(libs.androidx.credentials)
-  implementation(libs.androidx.credentials.play.services)
-  implementation(libs.googleid)
+  // implementation(libs.firebase.auth)
+  // implementation(libs.androidx.credentials)
+  // implementation(libs.androidx.credentials.play.services)
+  // implementation(libs.googleid)
   // implementation(libs.firebase.appcheck.recaptcha)
   // implementation(libs.firebase.appcheck.debug)
-  implementation(libs.androidx.media3.exoplayer)
-  implementation(libs.androidx.media3.exoplayer.hls)
-  implementation(libs.androidx.media3.ui)
+  // implementation(libs.androidx.media3.exoplayer)
+  // implementation(libs.androidx.media3.exoplayer.hls)
+  // implementation(libs.androidx.media3.ui)
   implementation(libs.kotlinx.serialization.json)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)

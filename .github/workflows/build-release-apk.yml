@@ -40,14 +40,22 @@ jobs:
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
 
-      - name: Prepare signing keystores
+      - name: Prepare signing keystores & Gradle command
         run: |
           if [ -f debug.keystore.base64 ] && [ ! -f debug.keystore ]; then
             base64 -d debug.keystore.base64 > debug.keystore
             echo "Decoded debug.keystore from debug.keystore.base64"
           fi
-          chmod +x gradlew
+          if [ -f gradlew ]; then
+            chmod +x gradlew
+            echo "GRADLE_CMD=./gradlew" >> "$GITHUB_ENV"
+          else
+            echo "gradlew not found in repository; using Gradle from setup-gradle"
+            echo "GRADLE_CMD=gradle" >> "$GITHUB_ENV"
+          fi
 
       - name: Decode optional release keystore
         env:
@@ -71,16 +79,16 @@ jobs:
           echo "Detected Lixdora v$VERSION_NAME (Build $VERSION_CODE)"
 
       - name: Run unit tests
-        run: ./gradlew :app:testDebugUnitTest --no-daemon
+        run: $GRADLE_CMD :app:testDebugUnitTest --no-daemon
 
       - name: Build signed APK
         env:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          ./gradlew :app:assembleDebug --no-daemon
+          $GRADLE_CMD :app:assembleDebug --no-daemon
           if [ "$HAS_RELEASE_KEYSTORE" = "true" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
-            ./gradlew :app:assembleRelease --no-daemon
+            $GRADLE_CMD :app:assembleRelease --no-daemon
           fi
 
       - name: Package & verify APK signature and manifest

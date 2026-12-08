@@ -1,13 +1,13 @@
 ## Lixdora v1.1.0 (Build 2)
 
-Aplicación ligera en colores morado y negro para ver doramas y películas en Sub Español, sin anuncios invasivos ni apps externas.
+Aplicación ligera en colores morado y negro para ver doramas y películas en Sub Español y Español, sin anuncios invasivos ni apps externas.
 
 ### ¿Qué incluye esta actualización?
 - **Nuevo logo oficial de doramas**: emblema de cristal violeta y flores de cerezo (sakura) tanto en el ícono de Android como dentro de la app.
-- **Reproductor optimizado y barra de tiempo**: reproducción corregida en los servidores (LixPlay HD, DoodStream y MoonStream) con barra de progreso interactiva, reloj en vivo, `-10s`, `Play/Pausa`, `+10s`, `Audio`, `Velocidad`, `Recargar`, recuperación rápida de errores y `Pantalla completa`.
-- **Navegación de capítulos**: botones de **Cap. Anterior** y **Siguiente Cap.**, selector de episodios dentro del reproductor y soporte multi-temporada.
-- **Enlace en tiempo real**: estrenos y capítulos nuevos sincronizados directamente al actualizar o volver a Inicio.
-- **Cuenta Google mejorada**: vinculación corregida desde modo invitado (conservando tu lista e historial) y nuevo editor para cambiar tu **nombre** y **foto de perfil** (desde galería o avatares Lixdora).
+- **Reproductor limpio y ligero**: controles rápidos con **Omitir intro (+85s)**, `-10s`, `Play/Pausa`, `+10s`, `Velocidad`, `Recargar` y `Pantalla completa`, sin barras ni bloqueos innecesarios.
+- **Servidores separados por idioma**: secciones claras para **Español (Latino / Castellano)** e **Idioma Original (Sub Español)**.
+- **Navegación de capítulos y sincronización en vivo**: botones de **Cap. Anterior** y **Siguiente Cap.**, selector de episodios dentro del reproductor y estrenos actualizados directamente.
+- **Inicio de sesión con Google vía Supabase**: autenticación rápida con **Continuar con Google** y Deep Links (`lixdora://auth-callback`), sesión persistente, cierre de sesión y editor de nombre y foto de perfil.
 - **Sobre la creadora**: sección dedicada a **lilyx** con enlace directo a Ko-fi en la pestaña de Perfil.
 
 ### Instalación en Android

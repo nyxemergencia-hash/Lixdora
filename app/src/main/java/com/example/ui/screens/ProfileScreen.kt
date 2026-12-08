@@ -59,7 +59,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,10 +73,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.credentials.CredentialManager
 import coil.compose.AsyncImage
 import com.example.R
-import com.example.auth.GoogleAuthHelper
+import com.example.auth.SupabaseUser
 import com.example.model.UserProfile
 import com.example.ui.theme.DeepVioletContainer
 import com.example.ui.theme.ElectricViolet
@@ -90,7 +88,6 @@ import com.example.ui.theme.PlumSurface
 import com.example.ui.theme.SoftLavender
 import com.example.ui.theme.SuccessMint
 import com.example.ui.theme.TextSecondary
-import com.google.firebase.auth.FirebaseUser
 import java.io.File
 
 private data class AvatarPreset(
@@ -110,22 +107,20 @@ private val AVATAR_PRESETS = listOf(
 
 @Composable
 fun ProfileScreen(
-    currentUser: FirebaseUser?,
+    currentUser: SupabaseUser?,
     userProfile: UserProfile?,
     localAvatarPath: String?,
     isSavingProfile: Boolean,
+    isAuthenticating: Boolean,
+    authError: String?,
     preferredAudio: String,
     onPreferredAudioChange: (String) -> Unit,
     onSaveProfile: (displayName: String, selectedPhotoToken: String?, pickedImageUri: Uri?) -> Unit,
-    onAuthSuccess: () -> Unit,
+    onGoogleSignIn: () -> Unit,
+    onClearAuthError: () -> Unit,
     onExitSession: () -> Unit
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
-
-    var isSigningIn by remember { mutableStateOf(false) }
-    var authError by remember { mutableStateOf<String?>(null) }
     var isEditingProfile by remember { mutableStateOf(false) }
 
     val activeDisplayName = userProfile?.displayName?.takeIf { it.isNotBlank() }
@@ -134,7 +129,7 @@ fun ProfileScreen(
         ?: "Modo Invitado"
 
     val activePhotoToken = userProfile?.photoUrl?.takeIf { it.isNotBlank() }
-        ?: currentUser?.photoUrl?.toString()
+        ?: currentUser?.avatarUrl
 
     var draftName by remember(activeDisplayName) { mutableStateOf(activeDisplayName) }
     var draftPhotoToken by remember(activePhotoToken) { mutableStateOf(activePhotoToken) }
@@ -229,7 +224,8 @@ fun ProfileScreen(
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = currentUser?.email ?: stringResource(R.string.guest_note),
+                            text = currentUser?.email?.takeIf { it.isNotBlank() }
+                                ?: stringResource(R.string.guest_note),
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary
                         )
@@ -376,11 +372,11 @@ fun ProfileScreen(
                             }
                         }
 
-                        if (currentUser?.photoUrl != null) {
+                        if (!currentUser?.avatarUrl.isNullOrBlank()) {
                             TextButton(
                                 onClick = {
                                     draftPickedUri = null
-                                    draftPhotoToken = currentUser.photoUrl.toString()
+                                    draftPhotoToken = currentUser?.avatarUrl
                                 },
                                 modifier = Modifier.align(Alignment.End)
                             ) {
@@ -428,7 +424,7 @@ fun ProfileScreen(
 
         if (currentUser == null) {
             Spacer(modifier = Modifier.height(14.dp))
-            if (authError != null) {
+            if (!authError.isNullOrBlank()) {
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -438,7 +434,7 @@ fun ProfileScreen(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f))
                 ) {
                     Text(
-                        text = authError.orEmpty(),
+                        text = authError,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                         modifier = Modifier.padding(12.dp)
@@ -447,24 +443,10 @@ fun ProfileScreen(
             }
             Button(
                 onClick = {
-                    authError = null
-                    isSigningIn = true
-                    GoogleAuthHelper.onGoogleSignInClicked(
-                        context = context,
-                        credentialManager = credentialManager,
-                        onAuthSuccess = {
-                            isSigningIn = false
-                            onAuthSuccess()
-                        },
-                        onAuthError = { msg ->
-                            isSigningIn = false
-                            authError = msg
-                        },
-                        scope = scope,
-                        onAuthCancelled = { isSigningIn = false }
-                    )
+                    onClearAuthError()
+                    onGoogleSignIn()
                 },
-                enabled = !isSigningIn,
+                enabled = !isAuthenticating,
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
                 modifier = Modifier
@@ -472,12 +454,14 @@ fun ProfileScreen(
                     .height(50.dp)
                     .testTag("profile_link_google_button")
             ) {
-                if (isSigningIn) {
+                if (isAuthenticating) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(20.dp),
                         color = Color.White,
                         strokeWidth = 2.dp
                     )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Conectando con Google…")
                 } else {
                     Icon(Icons.Rounded.VerifiedUser, contentDescription = null)
                     Spacer(modifier = Modifier.width(8.dp))
@@ -486,7 +470,7 @@ fun ProfileScreen(
             }
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Al vincular Google podrás personalizar tu nombre, foto de perfil y guardar tu lista en la nube.",
+                text = "Al continuar con Google podrás personalizar tu nombre, foto de perfil y mantener tu sesión activa.",
                 style = MaterialTheme.typography.labelSmall,
                 color = TextSecondary
             )
@@ -516,7 +500,7 @@ fun ProfileScreen(
                 }
                 Spacer(modifier = Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    listOf("sub" to "Sub Español", "lat" to "Latino / Sub").forEach { (key, label) ->
+                    listOf("sub" to "Idioma Original (Sub)", "lat" to "Español").forEach { (key, label) ->
                         val selected = preferredAudio == key
                         FilterChip(
                             selected = selected,
@@ -625,13 +609,7 @@ fun ProfileScreen(
         Spacer(modifier = Modifier.height(22.dp))
 
         OutlinedButton(
-            onClick = {
-                if (currentUser != null) {
-                    GoogleAuthHelper.signOut(credentialManager, scope, onExitSession)
-                } else {
-                    onExitSession()
-                }
-            },
+            onClick = onExitSession,
             shape = RoundedCornerShape(14.dp),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
             colors = ButtonDefaults.outlinedButtonColors(

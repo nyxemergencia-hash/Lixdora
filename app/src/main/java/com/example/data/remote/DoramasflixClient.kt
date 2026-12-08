@@ -569,37 +569,64 @@ class DoramasflixClient {
         )
 
         val servers = mutableListOf<VideoServer>()
-        val seenUrls = mutableSetOf<String>()
+        val seenKeys = mutableSetOf<String>()
 
         fun addFromJwt(serverIdHint: String, langCodeHint: String, fullEmbedShortener: String, jwt: String) {
             val decoded = decodeEmbedShortenerJwt(jwt) ?: return
             val actualUrl = decoded.first
             val serverId = decoded.second.ifBlank { serverIdHint }
-            if (!seenUrls.add(actualUrl)) return
+            val langNormalized = langCodeHint.trim().lowercase()
+            if (!seenKeys.add("${langNormalized}_$actualUrl")) return
 
-            val langLabel = when (langCodeHint) {
-                "13112", "es", "sub" -> "Sub Español"
-                else -> "Latino / Sub"
+            val (isSpanish, langLabel) = when (langNormalized) {
+                "38", "lat", "latino" -> true to "Latino"
+                "37", "castellano" -> true to "Castellano"
+                "es", "espanol", "español" -> true to "Español"
+                "13109", "ko" -> false to "Coreano • Sub"
+                "13110", "ja" -> false to "Japonés • Sub"
+                "13111", "zh" -> false to "Mandarín • Sub"
+                "13112", "th" -> false to "Tailandés • Sub"
+                "13113", "tl" -> false to "Filipino • Sub"
+                "13114", "id" -> false to "Indonés • Sub"
+                "36", "en" -> false to "Inglés • Sub"
+                "192", "sub", "subtitulado" -> false to "Original • Sub"
+                else -> false to "Original • Sub"
             }
 
-            val isPrimeload = actualUrl.contains("primeload.co", ignoreCase = true)
+            val isPrimeload = actualUrl.contains("primeload.co", ignoreCase = true) || serverId == "4721"
             val (friendlyName, playerUrl, priority) = when {
                 isPrimeload -> {
                     val clean = actualUrl.replace("/embed/", "/player/")
                     Triple("LixPlay HD", clean, 1)
                 }
-                actualUrl.contains("do7go", ignoreCase = true) || actualUrl.contains("dood", ignoreCase = true) -> {
+                actualUrl.contains("do7go", ignoreCase = true) ||
+                    actualUrl.contains("dood", ignoreCase = true) ||
+                    serverId == "7286" -> {
                     Triple("DoodStream", actualUrl, 2)
                 }
-                actualUrl.contains("bysefujedu", ignoreCase = true) || actualUrl.contains("filemoon", ignoreCase = true) -> {
+                actualUrl.contains("bysefujedu", ignoreCase = true) ||
+                    actualUrl.contains("filemoon", ignoreCase = true) ||
+                    serverId == "958695" -> {
                     Triple("MoonStream", actualUrl, 3)
                 }
-                actualUrl.contains("voe", ignoreCase = true) -> {
+                actualUrl.contains("voe", ignoreCase = true) || serverId == "1230" -> {
                     Triple("Voe HD", actualUrl, 4)
+                }
+                actualUrl.contains("streamwish", ignoreCase = true) || serverId == "38585" -> {
+                    Triple("StreamWish", actualUrl, 5)
+                }
+                actualUrl.contains("vidhide", ignoreCase = true) || serverId == "576857" -> {
+                    Triple("VidHide", actualUrl, 6)
+                }
+                actualUrl.contains("streamtape", ignoreCase = true) || serverId == "8309" -> {
+                    Triple("StreamTape", actualUrl, 7)
+                }
+                actualUrl.contains("mixdrop", ignoreCase = true) || serverId == "3889" -> {
+                    Triple("MixDrop", actualUrl, 8)
                 }
                 else -> {
                     val host = Regex("""https?://(?:www\.)?([^/]+)""").find(actualUrl)?.groupValues?.get(1) ?: "Servidor"
-                    Triple(host.substringBefore(".").replaceFirstChar { it.uppercase() }, actualUrl, 5)
+                    Triple(host.substringBefore(".").replaceFirstChar { it.uppercase() }, actualUrl, 9)
                 }
             }
 
@@ -608,6 +635,7 @@ class DoramasflixClient {
                     serverId = serverId,
                     serverName = friendlyName,
                     languageLabel = langLabel,
+                    isSpanish = isSpanish,
                     embedUrl = actualUrl.ifBlank { fullEmbedShortener },
                     directPlayerUrl = playerUrl,
                     isPrimeload = isPrimeload,
@@ -621,7 +649,7 @@ class DoramasflixClient {
         }
         if (servers.isEmpty()) {
             for (m in altRegex.findAll(rsc)) {
-                addFromJwt("srv", "13112", m.groupValues[1], m.groupValues[2])
+                addFromJwt("srv", "192", m.groupValues[1], m.groupValues[2])
             }
         }
         return servers.sortedBy { it.priority }

@@ -4,7 +4,7 @@ import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.data.firebase.UserSyncRepository
+import com.example.auth.SupabaseAuthRepository
 import com.example.data.local.GuestPreferencesStore
 import com.example.data.remote.DoramasflixClient
 import com.example.model.DoramaDetail
@@ -16,9 +16,6 @@ import com.example.model.LocalProgressEntry
 import com.example.model.LocalWatchlistEntry
 import com.example.model.UiState
 import com.example.model.UserProfile
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
-import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,7 +24,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -35,7 +31,7 @@ import kotlinx.coroutines.launch
 class MainViewModel(
     private val client: DoramasflixClient,
     private val guestStore: GuestPreferencesStore,
-    private val syncRepository: UserSyncRepository?,
+    private val authRepo: SupabaseAuthRepository,
     private val currentUserId: String?
 ) : ViewModel() {
 
@@ -87,112 +83,35 @@ class MainViewModel(
         initialValue = null
     )
 
-    val userProfile: StateFlow<UserProfile?> =
-        if (syncRepository != null && !currentUserId.isNullOrBlank()) {
-            syncRepository.observeUserProfile(currentUserId)
-                .catch { error ->
-                    if (error is CancellationException) throw error
-                    Log.w(TAG, "Error observing user profile", error)
-                    emit(null)
-                }
-                .stateIn(
-                    scope = viewModelScope,
-                    started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-                    initialValue = null
-                )
-        } else {
-            flowOf(null).stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-                initialValue = null
-            )
+    val userProfile: StateFlow<UserProfile?> = authRepo.observeCachedProfile(currentUserId)
+        .catch { error ->
+            if (error is CancellationException) throw error
+            Log.w(TAG, "Error observing cached user profile", error)
+            emit(null)
         }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = null
+        )
 
     val watchlistState: StateFlow<UiState<List<LocalWatchlistEntry>>> =
-        if (syncRepository != null && !currentUserId.isNullOrBlank()) {
-            syncRepository.observeWatchlist(currentUserId)
-                .map<_, UiState<List<LocalWatchlistEntry>>> { items ->
-                    UiState.Success(
-                        items.map {
-                            LocalWatchlistEntry(
-                                slug = it.slug,
-                                title = it.title,
-                                posterUrl = it.posterUrl,
-                                contentType = it.contentType,
-                                year = it.year,
-                                savedAtEpochMs = it.updatedAt?.toDate()?.time ?: 0L
-                            )
-                        }
-                    )
-                }
-                .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    val rootError = firestoreError ?: error
-                    Log.w(TAG, "Error observing watchlist", rootError)
-                    emit(UiState.Error(rootError.message ?: "Error al cargar Mi Lista"))
-                }
-                .stateIn(
-                    scope = viewModelScope,
-                    started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-                    initialValue = UiState.Loading
-                )
-        } else {
-            guestStore.guestWatchlist
-                .map<List<LocalWatchlistEntry>, UiState<List<LocalWatchlistEntry>>> { UiState.Success(it) }
-                .stateIn(
-                    scope = viewModelScope,
-                    started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-                    initialValue = UiState.Loading
-                )
-        }
+        guestStore.observeWatchlist(currentUserId)
+            .map<List<LocalWatchlistEntry>, UiState<List<LocalWatchlistEntry>>> { UiState.Success(it) }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = UiState.Loading
+            )
 
     val historyState: StateFlow<UiState<List<LocalProgressEntry>>> =
-        if (syncRepository != null && !currentUserId.isNullOrBlank()) {
-            syncRepository.observeHistory(currentUserId)
-                .map<_, UiState<List<LocalProgressEntry>>> { items ->
-                    UiState.Success(
-                        items.map {
-                            LocalProgressEntry(
-                                doramaSlug = it.doramaSlug,
-                                doramaTitle = it.doramaTitle,
-                                posterUrl = it.posterUrl,
-                                episodeSlug = it.episodeSlug,
-                                episodeTitle = it.episodeTitle,
-                                seasonNumber = it.seasonNumber.toInt(),
-                                episodeNumber = it.episodeNumber.toInt(),
-                                positionMs = it.positionMs,
-                                durationMs = it.durationMs,
-                                updatedAtEpochMs = it.updatedAt?.toDate()?.time ?: 0L
-                            )
-                        }
-                    )
-                }
-                .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    val rootError = firestoreError ?: error
-                    Log.w(TAG, "Error observing history", rootError)
-                    emit(UiState.Error(rootError.message ?: "Error al cargar historial"))
-                }
-                .stateIn(
-                    scope = viewModelScope,
-                    started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-                    initialValue = UiState.Loading
-                )
-        } else {
-            guestStore.guestHistory
-                .map<List<LocalProgressEntry>, UiState<List<LocalProgressEntry>>> { UiState.Success(it) }
-                .stateIn(
-                    scope = viewModelScope,
-                    started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-                    initialValue = UiState.Loading
-                )
-        }
+        guestStore.observeHistory(currentUserId)
+            .map<List<LocalProgressEntry>, UiState<List<LocalProgressEntry>>> { UiState.Success(it) }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = UiState.Loading
+            )
 
     val savedSlugs: StateFlow<Set<String>> = combine(watchlistState) { array ->
         val state = array[0]
@@ -211,18 +130,12 @@ class MainViewModel(
     init {
         loadHome(forceSpinner = true)
         loadExploreCatalog("all")
-        if (syncRepository != null && !currentUserId.isNullOrBlank()) {
-            Firebase.auth.currentUser?.let { user ->
-                viewModelScope.launch {
-                    syncRepository.ensureUserProfile(user)
-                    val (guestWatchlist, guestHistory) = guestStore.snapshotGuestData()
-                    if (guestWatchlist.isNotEmpty() || guestHistory.isNotEmpty()) {
-                        syncRepository.migrateGuestData(guestWatchlist, guestHistory)
-                            .onSuccess {
-                                guestStore.clearGuestWatchlistAndHistory()
-                                _statusBanner.value = "Tu lista de invitado se vinculó a tu cuenta Google"
-                            }
-                    }
+        if (!currentUserId.isNullOrBlank()) {
+            viewModelScope.launch {
+                val migrated = runCatching { guestStore.migrateGuestDataToUser(currentUserId) }
+                    .getOrDefault(false)
+                if (migrated) {
+                    _statusBanner.value = "Tu lista de invitado se vinculó a tu cuenta Google"
                 }
             }
         }
@@ -393,7 +306,6 @@ class MainViewModel(
                     fallbackStill = posterUrl
                 )
             }.onSuccess { data ->
-                // Merge with detail episodes if detail is already loaded for the same dorama
                 val detail = (_detailState.value as? UiState.Success)?.data
                 val merged = if (detail != null && detail.slug == doramaSlug && detail.episodes.isNotEmpty()) {
                     val combined = (detail.episodes + data.siblingEpisodes)
@@ -420,18 +332,8 @@ class MainViewModel(
 
     fun toggleWatchlist(item: DoramaSummary) {
         viewModelScope.launch {
-            if (syncRepository != null && !currentUserId.isNullOrBlank()) {
-                syncRepository.toggleWatchlist(item)
-                    .onSuccess { added ->
-                        _statusBanner.value = if (added) "Guardado en Mi Lista" else "Quitado de Mi Lista"
-                    }
-                    .onFailure {
-                        _statusBanner.value = "No se pudo actualizar Mi Lista"
-                    }
-            } else {
-                val added = guestStore.toggleWatchlist(item)
-                _statusBanner.value = if (added) "Guardado en Mi Lista (local)" else "Quitado de Mi Lista"
-            }
+            val added = guestStore.toggleWatchlist(currentUserId, item)
+            _statusBanner.value = if (added) "Guardado en Mi Lista" else "Quitado de Mi Lista"
         }
     }
 
@@ -447,8 +349,9 @@ class MainViewModel(
         durationMs: Long
     ) {
         viewModelScope.launch {
-            if (syncRepository != null && !currentUserId.isNullOrBlank()) {
-                syncRepository.saveWatchProgress(
+            guestStore.saveHistory(
+                currentUserId,
+                LocalProgressEntry(
                     doramaSlug = doramaSlug,
                     doramaTitle = doramaTitle,
                     posterUrl = posterUrl,
@@ -457,24 +360,10 @@ class MainViewModel(
                     seasonNumber = seasonNumber,
                     episodeNumber = episodeNumber,
                     positionMs = positionMs,
-                    durationMs = durationMs
+                    durationMs = durationMs,
+                    updatedAtEpochMs = System.currentTimeMillis()
                 )
-            } else {
-                guestStore.saveHistory(
-                    LocalProgressEntry(
-                        doramaSlug = doramaSlug,
-                        doramaTitle = doramaTitle,
-                        posterUrl = posterUrl,
-                        episodeSlug = episodeSlug,
-                        episodeTitle = episodeTitle,
-                        seasonNumber = seasonNumber,
-                        episodeNumber = episodeNumber,
-                        positionMs = positionMs,
-                        durationMs = durationMs,
-                        updatedAtEpochMs = System.currentTimeMillis()
-                    )
-                )
-            }
+            )
         }
     }
 
@@ -484,7 +373,6 @@ class MainViewModel(
         pickedImageUri: Uri?
     ) {
         val uid = currentUserId ?: return
-        val repo = syncRepository ?: return
         viewModelScope.launch {
             _isSavingProfile.value = true
             var targetPhoto = selectedPhotoToken
@@ -501,9 +389,9 @@ class MainViewModel(
                 guestStore.clearLocalAvatar(uid)
             }
 
-            repo.updateUserProfile(
+            authRepo.updateUserProfile(
                 displayName = displayName,
-                photoUrl = targetPhoto,
+                photoToken = targetPhoto,
                 preferredAudio = preferredAudio.value
             ).onSuccess {
                 _statusBanner.value = "Perfil actualizado"

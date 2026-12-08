@@ -47,6 +47,7 @@ data class VideoServer(
     val serverId: String,
     val serverName: String,
     val languageLabel: String,
+    val isSpanish: Boolean,
     val embedUrl: String,
     val directPlayerUrl: String,
     val isPrimeload: Boolean,

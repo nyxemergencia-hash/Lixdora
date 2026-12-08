@@ -35,6 +35,11 @@ class GuestPreferencesStore(private val context: Context) {
     }
 
     private fun avatarKey(uid: String) = stringPreferencesKey("avatar_path_$uid")
+    private fun watchlistKey(uid: String?) =
+        if (uid.isNullOrBlank()) Keys.WATCHLIST_JSON else stringPreferencesKey("watchlist_$uid")
+
+    private fun historyKey(uid: String?) =
+        if (uid.isNullOrBlank()) Keys.HISTORY_JSON else stringPreferencesKey("history_$uid")
 
     val isGuestMode: Flow<Boolean> = context.lixdoraDataStore.data.map { prefs ->
         prefs[Keys.GUEST_MODE] ?: false
@@ -44,13 +49,15 @@ class GuestPreferencesStore(private val context: Context) {
         prefs[Keys.PREFERRED_AUDIO] ?: "sub"
     }
 
-    val guestWatchlist: Flow<List<LocalWatchlistEntry>> = context.lixdoraDataStore.data.map { prefs ->
-        parseWatchlist(prefs[Keys.WATCHLIST_JSON].orEmpty())
-    }
+    fun observeWatchlist(uid: String?): Flow<List<LocalWatchlistEntry>> =
+        context.lixdoraDataStore.data.map { prefs ->
+            parseWatchlist(prefs[watchlistKey(uid)].orEmpty())
+        }
 
-    val guestHistory: Flow<List<LocalProgressEntry>> = context.lixdoraDataStore.data.map { prefs ->
-        parseHistory(prefs[Keys.HISTORY_JSON].orEmpty())
-    }
+    fun observeHistory(uid: String?): Flow<List<LocalProgressEntry>> =
+        context.lixdoraDataStore.data.map { prefs ->
+            parseHistory(prefs[historyKey(uid)].orEmpty())
+        }
 
     fun observeLocalAvatar(uid: String?): Flow<String?> = context.lixdoraDataStore.data.map { prefs ->
         if (uid.isNullOrBlank()) null else prefs[avatarKey(uid)]
@@ -59,7 +66,6 @@ class GuestPreferencesStore(private val context: Context) {
     suspend fun saveLocalAvatar(uid: String, sourceUri: Uri): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val targetFile = File(context.filesDir, "avatar_${uid}_${System.currentTimeMillis()}.jpg")
-            // Clean previous avatar files for this user
             context.filesDir.listFiles()
                 ?.filter { it.name.startsWith("avatar_${uid}_") }
                 ?.forEach { it.delete() }
@@ -106,17 +112,35 @@ class GuestPreferencesStore(private val context: Context) {
         }
     }
 
-    suspend fun snapshotGuestData(): Pair<List<LocalWatchlistEntry>, List<LocalProgressEntry>> {
-        val prefs = context.lixdoraDataStore.data.first()
-        return parseWatchlist(prefs[Keys.WATCHLIST_JSON].orEmpty()) to
-            parseHistory(prefs[Keys.HISTORY_JSON].orEmpty())
-    }
-
-    suspend fun clearGuestWatchlistAndHistory() {
+    suspend fun migrateGuestDataToUser(uid: String): Boolean {
+        if (uid.isBlank()) return false
+        var migrated = false
         context.lixdoraDataStore.edit { prefs ->
-            prefs.remove(Keys.WATCHLIST_JSON)
-            prefs.remove(Keys.HISTORY_JSON)
+            val guestW = parseWatchlist(prefs[Keys.WATCHLIST_JSON].orEmpty())
+            val guestH = parseHistory(prefs[Keys.HISTORY_JSON].orEmpty())
+            if (guestW.isNotEmpty() || guestH.isNotEmpty()) {
+                val userW = parseWatchlist(prefs[watchlistKey(uid)].orEmpty()).toMutableList()
+                guestW.forEach { entry ->
+                    if (userW.none { it.slug == entry.slug }) {
+                        userW.add(entry)
+                    }
+                }
+                prefs[watchlistKey(uid)] = encodeWatchlist(userW)
+
+                val userH = parseHistory(prefs[historyKey(uid)].orEmpty()).toMutableList()
+                guestH.forEach { entry ->
+                    if (userH.none { it.doramaSlug == entry.doramaSlug }) {
+                        userH.add(entry)
+                    }
+                }
+                prefs[historyKey(uid)] = encodeHistory(userH.take(30))
+
+                prefs.remove(Keys.WATCHLIST_JSON)
+                prefs.remove(Keys.HISTORY_JSON)
+                migrated = true
+            }
         }
+        return migrated
     }
 
     suspend fun setGuestMode(enabled: Boolean) {
@@ -131,10 +155,11 @@ class GuestPreferencesStore(private val context: Context) {
         }
     }
 
-    suspend fun toggleWatchlist(item: DoramaSummary): Boolean {
+    suspend fun toggleWatchlist(uid: String?, item: DoramaSummary): Boolean {
         var added = false
+        val key = watchlistKey(uid)
         context.lixdoraDataStore.edit { prefs ->
-            val current = parseWatchlist(prefs[Keys.WATCHLIST_JSON].orEmpty()).toMutableList()
+            val current = parseWatchlist(prefs[key].orEmpty()).toMutableList()
             val idx = current.indexOfFirst { it.slug == item.slug }
             if (idx >= 0) {
                 current.removeAt(idx)
@@ -153,17 +178,18 @@ class GuestPreferencesStore(private val context: Context) {
                 )
                 added = true
             }
-            prefs[Keys.WATCHLIST_JSON] = encodeWatchlist(current)
+            prefs[key] = encodeWatchlist(current)
         }
         return added
     }
 
-    suspend fun saveHistory(entry: LocalProgressEntry) {
+    suspend fun saveHistory(uid: String?, entry: LocalProgressEntry) {
+        val key = historyKey(uid)
         context.lixdoraDataStore.edit { prefs ->
-            val current = parseHistory(prefs[Keys.HISTORY_JSON].orEmpty()).toMutableList()
+            val current = parseHistory(prefs[key].orEmpty()).toMutableList()
             current.removeAll { it.doramaSlug == entry.doramaSlug }
             current.add(0, entry)
-            prefs[Keys.HISTORY_JSON] = encodeHistory(current.take(30))
+            prefs[key] = encodeHistory(current.take(30))
         }
     }
 

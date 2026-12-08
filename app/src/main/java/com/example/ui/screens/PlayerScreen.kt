@@ -8,6 +8,7 @@ import android.os.Message
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -44,8 +45,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.VolumeOff
-import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
@@ -59,6 +59,7 @@ import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
@@ -71,8 +72,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -115,7 +114,6 @@ import com.example.ui.theme.SuccessMint
 import com.example.ui.theme.TextSecondary
 import kotlinx.coroutines.delay
 import java.io.ByteArrayInputStream
-import java.util.Locale
 
 private val AD_BLOCK_HOST_FRAGMENTS = listOf(
     "llvpn.com",
@@ -183,6 +181,7 @@ fun PlayerScreen(
     episodeTitle: String,
     seasonNumber: Int,
     episodeNumber: Int,
+    preferredAudio: String = "sub",
     playbackState: UiState<EpisodePlaybackData>,
     onLoadPlayback: () -> Unit,
     onNavigateEpisode: (EpisodeItem) -> Unit,
@@ -193,19 +192,17 @@ fun PlayerScreen(
     val activity = context as? Activity
 
     var selectedServerIdx by remember(episodeSlug) { mutableIntStateOf(0) }
+    var serverInitialized by remember(episodeSlug) { mutableStateOf(false) }
     var reloadNonce by remember(episodeSlug) { mutableIntStateOf(0) }
     var isFullscreen by remember { mutableStateOf(false) }
     var showFullscreenOverlay by remember { mutableStateOf(true) }
     var isPaused by remember(episodeSlug) { mutableStateOf(false) }
-    var isMuted by remember { mutableStateOf(false) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
 
     var pageProgress by remember(episodeSlug, selectedServerIdx, reloadNonce) { mutableIntStateOf(0) }
     var hasWebError by remember(episodeSlug, selectedServerIdx, reloadNonce) { mutableStateOf(false) }
     var currentPosSec by remember(episodeSlug) { mutableFloatStateOf(0f) }
     var durationSec by remember(episodeSlug) { mutableFloatStateOf(0f) }
-    var isScrubbing by remember { mutableStateOf(false) }
-    var scrubSec by remember { mutableFloatStateOf(0f) }
 
     var webViewRef by remember(episodeSlug) { mutableStateOf<WebView?>(null) }
     var customFullscreenView by remember { mutableStateOf<View?>(null) }
@@ -213,6 +210,22 @@ fun PlayerScreen(
     LaunchedEffect(episodeSlug) {
         onLoadPlayback()
         onSaveProgress(5_000L, 2_400_000L)
+    }
+
+    LaunchedEffect(playbackState, episodeSlug) {
+        val success = playbackState as? UiState.Success ?: return@LaunchedEffect
+        val servers = success.data.servers
+        if (!serverInitialized && servers.isNotEmpty()) {
+            val preferredIdx = if (preferredAudio == "lat") {
+                servers.indexOfFirst { it.isSpanish }
+            } else {
+                servers.indexOfFirst { !it.isSpanish }
+            }
+            selectedServerIdx = if (preferredIdx >= 0) preferredIdx else 0
+            serverInitialized = true
+        } else if (selectedServerIdx >= servers.size) {
+            selectedServerIdx = 0
+        }
     }
 
     fun runVideoJs(jsBody: String, onResult: ((String) -> Unit)? = null) {
@@ -239,19 +252,19 @@ fun PlayerScreen(
               return '';
             })();
         """.trimIndent()
-        wv.evaluateJavascript(wrapped) { raw ->
-            onResult?.invoke(raw.orEmpty())
+        runCatching {
+            wv.evaluateJavascript(wrapped) { raw ->
+                onResult?.invoke(raw.orEmpty())
+            }
         }
     }
 
-    // Poll real playback state (time, duration, paused) from <video>
+    // Lightweight periodic progress sync (every 10s) without driving any UI slider
     LaunchedEffect(episodeSlug, webViewRef, selectedServerIdx, reloadNonce) {
-        var tick = 0
         while (true) {
-            delay(2_000L)
-            tick++
-            val wv = webViewRef
-            if (wv != null && !isScrubbing) {
+            delay(10_000L)
+            val wv = webViewRef ?: continue
+            runCatching {
                 wv.evaluateJavascript(
                     """
                     (function() {
@@ -283,7 +296,7 @@ fun PlayerScreen(
                         if (pos != null && pos >= 0f) currentPosSec = pos
                         if (dur != null && dur > 0f && !dur.isNaN()) durationSec = dur
                         isPaused = pausedFlag
-                        if (tick % 5 == 0 && pos != null && dur != null && dur > 0f) {
+                        if (pos != null && dur != null && dur > 0f) {
                             onSaveProgress((pos * 1000f).toLong(), (dur * 1000f).toLong())
                         }
                     }
@@ -294,32 +307,37 @@ fun PlayerScreen(
 
     DisposableEffect(episodeSlug) {
         onDispose {
+            webViewRef = null
             if (currentPosSec > 0f && durationSec > 0f) {
                 onSaveProgress((currentPosSec * 1000f).toLong(), (durationSec * 1000f).toLong())
             }
         }
     }
 
-    // Toggle system bars and orientation when entering/leaving fullscreen
+    // Toggle system bars and orientation safely when entering/leaving fullscreen
     DisposableEffect(isFullscreen) {
-        if (activity != null) {
-            val window = activity.window
-            val controller = WindowCompat.getInsetsController(window, window.decorView)
-            if (isFullscreen) {
-                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                controller.systemBarsBehavior =
-                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                controller.hide(WindowInsetsCompat.Type.systemBars())
-            } else {
-                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-                controller.show(WindowInsetsCompat.Type.systemBars())
+        if (activity != null && !activity.isFinishing && !activity.isDestroyed) {
+            runCatching {
+                val window = activity.window
+                val controller = WindowCompat.getInsetsController(window, window.decorView)
+                if (isFullscreen) {
+                    activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                    controller.systemBarsBehavior =
+                        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    controller.hide(WindowInsetsCompat.Type.systemBars())
+                } else {
+                    activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                    controller.show(WindowInsetsCompat.Type.systemBars())
+                }
             }
         }
         onDispose {
-            if (activity != null && isFullscreen) {
-                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-                val controller = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
-                controller.show(WindowInsetsCompat.Type.systemBars())
+            if (activity != null && isFullscreen && !activity.isDestroyed) {
+                runCatching {
+                    activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                    val controller = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+                    controller.show(WindowInsetsCompat.Type.systemBars())
+                }
             }
         }
     }
@@ -484,7 +502,6 @@ fun PlayerScreen(
                             server = activeServer,
                             reloadNonce = reloadNonce,
                             playbackSpeed = playbackSpeed,
-                            isMuted = isMuted,
                             onProgressChanged = { pct -> pageProgress = pct },
                             onLoadError = { hasWebError = true },
                             onWebViewReady = { webViewRef = it },
@@ -494,9 +511,13 @@ fun PlayerScreen(
                             }
                         )
 
-                        if (customFullscreenView != null) {
+                        val fsView = customFullscreenView
+                        if (fsView != null) {
                             AndroidView(
-                                factory = { customFullscreenView!! },
+                                factory = {
+                                    (fsView.parent as? ViewGroup)?.removeView(fsView)
+                                    fsView
+                                },
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
@@ -649,6 +670,11 @@ fun PlayerScreen(
                                     }) {
                                         Icon(Icons.Rounded.Forward10, contentDescription = "+10s", tint = Color.White)
                                     }
+                                    IconButton(onClick = {
+                                        runVideoJs("video.currentTime = Math.min((video.duration || 99999), video.currentTime + 85);")
+                                    }) {
+                                        Icon(Icons.Rounded.FastForward, contentDescription = "Omitir intro", tint = SoftLavender)
+                                    }
                                 }
                             }
 
@@ -699,51 +725,7 @@ fun PlayerScreen(
                     .verticalScroll(rememberScrollState())
                     .padding(16.dp)
             ) {
-                // Live Seek Bar when video metadata is detected
-                if (durationSec > 1f) {
-                    val displayedPos = if (isScrubbing) scrubSec else currentPosSec
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Slider(
-                            value = displayedPos.coerceIn(0f, durationSec),
-                            onValueChange = {
-                                isScrubbing = true
-                                scrubSec = it
-                            },
-                            onValueChangeFinished = {
-                                isScrubbing = false
-                                currentPosSec = scrubSec
-                                runVideoJs("video.currentTime = $scrubSec;")
-                            },
-                            valueRange = 0f..durationSec,
-                            colors = SliderDefaults.colors(
-                                thumbColor = NeonVioletGlow,
-                                activeTrackColor = ElectricViolet,
-                                inactiveTrackColor = PlumBorder
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("player_seek_slider")
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = formatSeconds(displayedPos),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = SoftLavender
-                            )
-                            Text(
-                                text = formatSeconds(durationSec),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = TextSecondary
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(8.dp))
-                    }
-                }
-
-                // Playback Control Bar
+                // Playback Control Bar (without seek bar, with Omitir Intro)
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
@@ -784,13 +766,11 @@ fun PlayerScreen(
                             }
                         )
                         PlayerControlIcon(
-                            icon = if (isMuted) Icons.AutoMirrored.Rounded.VolumeOff
-                            else Icons.AutoMirrored.Rounded.VolumeUp,
-                            label = if (isMuted) "Silencio" else "Audio",
-                            tag = "player_mute_button",
+                            icon = Icons.Rounded.FastForward,
+                            label = "Omitir intro",
+                            tag = "player_skip_intro_button",
                             onClick = {
-                                isMuted = !isMuted
-                                runVideoJs("video.muted = $isMuted;")
+                                runVideoJs("video.currentTime = Math.min((video.duration || 99999), video.currentTime + 85);")
                             }
                         )
                         PlayerControlIcon(
@@ -888,7 +868,11 @@ fun PlayerScreen(
 
                 Spacer(modifier = Modifier.height(18.dp))
 
-                // Server Chips
+                // Separated Spanish & Original Language Servers
+                val indexedServers = remember(servers) { servers.mapIndexed { idx, srv -> idx to srv } }
+                val spanishServers = remember(indexedServers) { indexedServers.filter { it.second.isSpanish } }
+                val originalServers = remember(indexedServers) { indexedServers.filter { !it.second.isSpanish } }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -923,38 +907,39 @@ fun PlayerScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
-                if (servers.isNotEmpty()) {
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        contentPadding = PaddingValues(end = 8.dp)
-                    ) {
-                        itemsIndexed(servers) { index, srv ->
-                            val selected = index == selectedServerIdx
-                            FilterChip(
-                                selected = selected,
-                                onClick = {
-                                    selectedServerIdx = index
-                                    hasWebError = false
-                                    reloadNonce++
-                                    isPaused = false
-                                },
-                                label = {
-                                    Text("${srv.serverName} • ${srv.languageLabel}")
-                                },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = DeepVioletContainer,
-                                    selectedLabelColor = SoftLavender,
-                                    containerColor = PlumSurface,
-                                    labelColor = TextSecondary
-                                ),
-                                border = BorderStroke(1.dp, if (selected) ElectricViolet else PlumBorder),
-                                modifier = Modifier.testTag("server_chip_$index")
-                            )
-                        }
+                // Spanish Servers Group
+                ServerLanguageGroup(
+                    title = "Español (Latino / Castellano)",
+                    emptyText = "No hay audio en español para este capítulo.",
+                    items = spanishServers,
+                    selectedServerIdx = selectedServerIdx,
+                    tagPrefix = "server_es",
+                    onSelect = { idx ->
+                        selectedServerIdx = idx
+                        hasWebError = false
+                        reloadNonce++
+                        isPaused = false
                     }
-                }
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // Original Language Servers Group
+                ServerLanguageGroup(
+                    title = "Idioma Original (Sub Español)",
+                    emptyText = "No hay servidores en idioma original para este capítulo.",
+                    items = originalServers,
+                    selectedServerIdx = selectedServerIdx,
+                    tagPrefix = "server_orig",
+                    onSelect = { idx ->
+                        selectedServerIdx = idx
+                        hasWebError = false
+                        reloadNonce++
+                        isPaused = false
+                    }
+                )
 
                 // Quick Season Episodes Switcher
                 if (data.siblingEpisodes.isNotEmpty()) {
@@ -1022,7 +1007,7 @@ fun PlayerScreen(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Usa la barra de tiempo, -10s / +10s o cambia entre LixPlay HD, DoodStream y MoonStream sin salir de la app.",
+                            text = "Usa Omitir intro (+85s), -10s / +10s o cambia entre servidores en Español e Idioma Original sin salir de la app.",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary
                         )
@@ -1033,15 +1018,65 @@ fun PlayerScreen(
     }
 }
 
-private fun formatSeconds(totalSeconds: Float): String {
-    val secs = totalSeconds.toInt().coerceAtLeast(0)
-    val h = secs / 3600
-    val m = (secs % 3600) / 60
-    val s = secs % 60
-    return if (h > 0) {
-        String.format(Locale.US, "%d:%02d:%02d", h, m, s)
-    } else {
-        String.format(Locale.US, "%02d:%02d", m, s)
+@Composable
+private fun ServerLanguageGroup(
+    title: String,
+    emptyText: String,
+    items: List<Pair<Int, VideoServer>>,
+    selectedServerIdx: Int,
+    tagPrefix: String,
+    onSelect: (Int) -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(bottom = 6.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Translate,
+                contentDescription = null,
+                tint = SoftLavender,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = "$title (${items.size})",
+                style = MaterialTheme.typography.labelLarge,
+                color = SoftLavender
+            )
+        }
+        if (items.isEmpty()) {
+            Text(
+                text = emptyText,
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary.copy(alpha = 0.7f),
+                modifier = Modifier.padding(vertical = 2.dp)
+            )
+        } else {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(end = 8.dp)
+            ) {
+                itemsIndexed(items) { pos, (globalIdx, srv) ->
+                    val selected = globalIdx == selectedServerIdx
+                    FilterChip(
+                        selected = selected,
+                        onClick = { onSelect(globalIdx) },
+                        label = {
+                            Text("${srv.serverName} • ${srv.languageLabel}")
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = DeepVioletContainer,
+                            selectedLabelColor = SoftLavender,
+                            containerColor = PlumSurface,
+                            labelColor = TextSecondary
+                        ),
+                        border = BorderStroke(1.dp, if (selected) ElectricViolet else PlumBorder),
+                        modifier = Modifier.testTag("${tagPrefix}_$pos")
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -1057,7 +1092,7 @@ private fun PlayerControlIcon(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
             .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 4.dp)
+            .padding(horizontal = 4.dp, vertical = 4.dp)
             .testTag(tag)
     ) {
         Surface(
@@ -1079,7 +1114,8 @@ private fun PlayerControlIcon(
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = if (highlighted) SoftLavender else TextSecondary
+            color = if (highlighted) SoftLavender else TextSecondary,
+            maxLines = 1
         )
     }
 }
@@ -1091,7 +1127,6 @@ private fun AdFreeWebPlayerBox(
     server: VideoServer,
     reloadNonce: Int,
     playbackSpeed: Float,
-    isMuted: Boolean,
     onProgressChanged: (Int) -> Unit,
     onLoadError: () -> Unit,
     onWebViewReady: (WebView) -> Unit,
@@ -1102,10 +1137,12 @@ private fun AdFreeWebPlayerBox(
 
     DisposableEffect(Unit) {
         onDispose {
-            webViewRef?.apply {
-                stopLoading()
-                loadUrl("about:blank")
-                destroy()
+            runCatching {
+                webViewRef?.apply {
+                    stopLoading()
+                    loadUrl("about:blank")
+                    destroy()
+                }
             }
             webViewRef = null
         }
@@ -1122,9 +1159,11 @@ private fun AdFreeWebPlayerBox(
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
 
-                CookieManager.getInstance().apply {
-                    setAcceptCookie(true)
-                    setAcceptThirdPartyCookies(currentWebView, true)
+                runCatching {
+                    CookieManager.getInstance().apply {
+                        setAcceptCookie(true)
+                        setAcceptThirdPartyCookies(currentWebView, true)
+                    }
                 }
 
                 settings.apply {
@@ -1225,42 +1264,51 @@ private fun AdFreeWebPlayerBox(
                         }
                     }
 
+                    override fun onRenderProcessGone(
+                        view: WebView?,
+                        detail: RenderProcessGoneDetail?
+                    ): Boolean {
+                        onLoadError()
+                        return true
+                    }
+
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
-                        view?.evaluateJavascript(
-                            """
-                            (function() {
-                              function hardenDoc(doc) {
-                                if (!doc) return;
-                                try {
-                                  if (doc.defaultView) {
-                                    doc.defaultView.open = function() { return null; };
-                                    doc.defaultView.alert = function() {};
-                                    doc.defaultView.confirm = function() { return false; };
+                        runCatching {
+                            view?.evaluateJavascript(
+                                """
+                                (function() {
+                                  function hardenDoc(doc) {
+                                    if (!doc) return;
+                                    try {
+                                      if (doc.defaultView) {
+                                        doc.defaultView.open = function() { return null; };
+                                        doc.defaultView.alert = function() {};
+                                        doc.defaultView.confirm = function() { return false; };
+                                      }
+                                      var bad = doc.querySelectorAll('#sf-overlay, .sf-overlay, ins, [class*="ad-banner"], [id*="ad-overlay"], a[target="_blank"][style*="fixed"], a[target="_blank"][style*="absolute"]');
+                                      bad.forEach(function(el) {
+                                        if (!el.querySelector('video')) el.remove();
+                                      });
+                                      var v = doc.querySelector('video');
+                                      if (v) {
+                                        v.playsInline = true;
+                                        v.playbackRate = $playbackSpeed;
+                                      }
+                                    } catch (e) {}
                                   }
-                                  var bad = doc.querySelectorAll('#sf-overlay, .sf-overlay, ins, [class*="ad-banner"], [id*="ad-overlay"], a[target="_blank"][style*="fixed"], a[target="_blank"][style*="absolute"]');
-                                  bad.forEach(function(el) {
-                                    if (!el.querySelector('video')) el.remove();
-                                  });
-                                  var v = doc.querySelector('video');
-                                  if (v) {
-                                    v.playsInline = true;
-                                    v.playbackRate = $playbackSpeed;
-                                    v.muted = $isMuted;
+                                  hardenDoc(document);
+                                  var frames = document.querySelectorAll('iframe');
+                                  for (var i = 0; i < frames.length; i++) {
+                                    try {
+                                      hardenDoc(frames[i].contentDocument || frames[i].contentWindow.document);
+                                    } catch (e) {}
                                   }
-                                } catch (e) {}
-                              }
-                              hardenDoc(document);
-                              var frames = document.querySelectorAll('iframe');
-                              for (var i = 0; i < frames.length; i++) {
-                                try {
-                                  hardenDoc(frames[i].contentDocument || frames[i].contentWindow.document);
-                                } catch (e) {}
-                              }
-                            })();
-                            """.trimIndent(),
-                            null
-                        )
+                                })();
+                                """.trimIndent(),
+                                null
+                            )
+                        }
                     }
                 }
 

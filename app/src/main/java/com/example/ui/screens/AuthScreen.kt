@@ -22,7 +22,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.PersonOutline
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -33,27 +32,18 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.credentials.CredentialManager
 import com.example.R
-import com.example.auth.GoogleAuthHelper
 import com.example.ui.theme.DeepVioletContainer
 import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.ObsidianBlack
@@ -64,16 +54,12 @@ import com.example.ui.theme.TextSecondary
 
 @Composable
 fun AuthScreen(
-    onAuthSuccess: () -> Unit,
+    isAuthenticating: Boolean,
+    errorMessage: String?,
+    onGoogleSignIn: () -> Unit,
+    onClearError: () -> Unit,
     onContinueAsGuest: () -> Unit
 ) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
-
-    var isLoading by remember { mutableStateOf(false) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -172,7 +158,7 @@ fun AuthScreen(
 
             Spacer(modifier = Modifier.height(26.dp))
 
-            if (errorMessage != null) {
+            if (!errorMessage.isNullOrBlank()) {
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -182,7 +168,7 @@ fun AuthScreen(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f))
                 ) {
                     Text(
-                        text = errorMessage.orEmpty(),
+                        text = errorMessage,
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.padding(12.dp),
@@ -193,26 +179,10 @@ fun AuthScreen(
 
             Button(
                 onClick = {
-                    errorMessage = null
-                    isLoading = true
-                    GoogleAuthHelper.onGoogleSignInClicked(
-                        context = context,
-                        credentialManager = credentialManager,
-                        onAuthSuccess = {
-                            isLoading = false
-                            onAuthSuccess()
-                        },
-                        onAuthError = { msg ->
-                            isLoading = false
-                            errorMessage = msg
-                        },
-                        scope = scope,
-                        onAuthCancelled = {
-                            isLoading = false
-                        }
-                    )
+                    onClearError()
+                    onGoogleSignIn()
                 },
-                enabled = !isLoading,
+                enabled = !isAuthenticating,
                 shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = ElectricViolet,
@@ -223,11 +193,16 @@ fun AuthScreen(
                     .height(54.dp)
                     .testTag("google_sign_in_button")
             ) {
-                if (isLoading) {
+                if (isAuthenticating) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(22.dp),
                         color = Color.White,
                         strokeWidth = 2.5.dp
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = "Conectando con Google…",
+                        style = MaterialTheme.typography.titleMedium
                     )
                 } else {
                     Icon(
@@ -247,7 +222,7 @@ fun AuthScreen(
 
             OutlinedButton(
                 onClick = onContinueAsGuest,
-                enabled = !isLoading,
+                enabled = !isAuthenticating,
                 shape = RoundedCornerShape(16.dp),
                 border = BorderStroke(1.dp, PlumBorder),
                 colors = ButtonDefaults.outlinedButtonColors(
