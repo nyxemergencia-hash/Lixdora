@@ -372,11 +372,12 @@ fun ProfileScreen(
                             }
                         }
 
-                        if (!currentUser?.avatarUrl.isNullOrBlank()) {
+                        val googleAvatar = currentUser?.avatarUrl
+                        if (!googleAvatar.isNullOrBlank()) {
                             TextButton(
                                 onClick = {
                                     draftPickedUri = null
-                                    draftPhotoToken = currentUser?.avatarUrl
+                                    draftPhotoToken = googleAvatar
                                 },
                                 modifier = Modifier.align(Alignment.End)
                             ) {

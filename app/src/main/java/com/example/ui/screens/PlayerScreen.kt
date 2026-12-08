@@ -18,11 +18,16 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -31,25 +36,30 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Hd
+import androidx.compose.material.icons.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -60,13 +70,11 @@ import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Translate
-import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -195,7 +203,9 @@ fun PlayerScreen(
     var serverInitialized by remember(episodeSlug) { mutableStateOf(false) }
     var reloadNonce by remember(episodeSlug) { mutableIntStateOf(0) }
     var isFullscreen by remember { mutableStateOf(false) }
-    var showFullscreenOverlay by remember { mutableStateOf(true) }
+    var showFullscreenOverlay by remember { mutableStateOf(false) }
+    var overlayInteractionTick by remember { mutableIntStateOf(0) }
+    var showServerPicker by remember { mutableStateOf(false) }
     var isPaused by remember(episodeSlug) { mutableStateOf(false) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
 
@@ -343,674 +353,926 @@ fun PlayerScreen(
     }
 
     BackHandler {
-        if (isFullscreen) {
-            isFullscreen = false
-        } else {
-            onBack()
+        when {
+            showServerPicker -> showServerPicker = false
+            isFullscreen -> isFullscreen = false
+            else -> onBack()
         }
     }
 
-    Column(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(ObsidianBlack)
-            .then(if (isFullscreen) Modifier else Modifier.statusBarsPadding().navigationBarsPadding())
     ) {
-        if (!isFullscreen) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(
-                    onClick = onBack,
-                    modifier = Modifier.testTag("player_back_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "Volver",
-                        tint = Color.White
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = doramaTitle,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "Temp $seasonNumber • Episodio $episodeNumber",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = NeonVioletGlow,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Surface(
-                    shape = CircleShape,
-                    color = DeepVioletContainer,
-                    border = BorderStroke(1.dp, ElectricViolet.copy(alpha = 0.5f))
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Shield,
-                            contentDescription = null,
-                            tint = SuccessMint,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = stringResource(R.string.ad_free_badge),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = SoftLavender
-                        )
-                    }
-                }
+        val isHorizontalLayout = isFullscreen || (maxWidth > maxHeight && maxWidth >= 560.dp)
+
+        LaunchedEffect(isHorizontalLayout) {
+            // Always start horizontal/fullscreen unobstructed so controls never block the drama
+            showFullscreenOverlay = false
+        }
+
+        LaunchedEffect(showFullscreenOverlay, showServerPicker, overlayInteractionTick, isHorizontalLayout) {
+            if (isHorizontalLayout && showFullscreenOverlay && !showServerPicker) {
+                delay(4_000L)
+                showFullscreenOverlay = false
             }
         }
 
-        // Video viewport
-        Box(
-            modifier = if (isFullscreen) {
-                Modifier
-                    .fillMaxSize()
-                    .background(Color.Black)
-            } else {
-                Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
-                    .background(Color.Black)
-            }
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (isHorizontalLayout) Modifier
+                    else Modifier.statusBarsPadding().navigationBarsPadding()
+                )
         ) {
-            when (playbackState) {
-                is UiState.Loading -> {
-                    Column(
-                        modifier = Modifier.align(Alignment.Center),
-                        horizontalAlignment = Alignment.CenterHorizontally
+            if (!isHorizontalLayout) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.testTag("player_back_button")
                     ) {
-                        CircularProgressIndicator(color = ElectricViolet)
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = "Conectando servidor sin anuncios…",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "Volver",
+                            tint = Color.White
                         )
                     }
-                }
-
-                is UiState.Error -> {
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .padding(16.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = playbackState.message,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.error
+                            text = doramaTitle,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Button(
-                            onClick = onLoadPlayback,
-                            colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
-                            modifier = Modifier.testTag("player_error_retry_button")
+                        Text(
+                            text = "Temp $seasonNumber • Episodio $episodeNumber",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = NeonVioletGlow,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = DeepVioletContainer,
+                        border = BorderStroke(1.dp, ElectricViolet.copy(alpha = 0.5f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = null)
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(stringResource(R.string.retry))
+                            Icon(
+                                imageVector = Icons.Rounded.Shield,
+                                contentDescription = null,
+                                tint = SuccessMint,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = stringResource(R.string.ad_free_badge),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SoftLavender
+                            )
                         }
                     }
                 }
+            }
 
-                is UiState.Success -> {
-                    val data = playbackState.data
-                    val servers = data.servers
-                    val activeServer = servers.getOrNull(selectedServerIdx)
+            // Video viewport
+            Box(
+                modifier = if (isHorizontalLayout) {
+                    Modifier
+                        .fillMaxSize()
+                        .background(Color.Black)
+                } else {
+                    Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 9f)
+                        .background(Color.Black)
+                }
+            ) {
+                when (playbackState) {
+                    is UiState.Loading -> {
+                        Column(
+                            modifier = Modifier.align(Alignment.Center),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            CircularProgressIndicator(color = ElectricViolet)
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = "Conectando servidor sin anuncios…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                        }
+                    }
 
-                    if (activeServer == null) {
+                    is UiState.Error -> {
                         Column(
                             modifier = Modifier
                                 .align(Alignment.Center)
-                                .padding(20.dp),
+                                .padding(16.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Text(
-                                text = "Este capítulo aún no tiene servidores publicados en Doramasflix.",
+                                text = playbackState.message,
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = TextSecondary
+                                color = MaterialTheme.colorScheme.error
                             )
                             Spacer(modifier = Modifier.height(10.dp))
                             Button(
                                 onClick = onLoadPlayback,
-                                colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet)
+                                colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
+                                modifier = Modifier.testTag("player_error_retry_button")
                             ) {
                                 Icon(Icons.Rounded.Refresh, contentDescription = null)
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Verificar de nuevo")
+                                Text(stringResource(R.string.retry))
                             }
                         }
-                    } else {
-                        AdFreeWebPlayerBox(
-                            episodeSlug = episodeSlug,
-                            server = activeServer,
-                            reloadNonce = reloadNonce,
-                            playbackSpeed = playbackSpeed,
-                            onProgressChanged = { pct -> pageProgress = pct },
-                            onLoadError = { hasWebError = true },
-                            onWebViewReady = { webViewRef = it },
-                            onCustomViewChanged = { view ->
-                                customFullscreenView = view
-                                isFullscreen = view != null
-                            }
-                        )
+                    }
 
-                        val fsView = customFullscreenView
-                        if (fsView != null) {
-                            AndroidView(
-                                factory = {
-                                    (fsView.parent as? ViewGroup)?.removeView(fsView)
-                                    fsView
-                                },
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
+                    is UiState.Success -> {
+                        val data = playbackState.data
+                        val servers = data.servers
+                        val activeServer = servers.getOrNull(selectedServerIdx)
 
-                        // Loading indicator bar while server initializes
-                        if (pageProgress in 1..95) {
-                            LinearProgressIndicator(
-                                progress = { pageProgress / 100f },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .align(Alignment.BottomCenter)
-                                    .height(3.dp),
-                                color = ElectricViolet,
-                                trackColor = Color.Transparent
-                            )
-                        }
-
-                        if (hasWebError) {
-                            Surface(
+                        if (activeServer == null) {
+                            Column(
                                 modifier = Modifier
                                     .align(Alignment.Center)
-                                    .padding(16.dp),
-                                shape = RoundedCornerShape(14.dp),
-                                color = ObsidianBlack.copy(alpha = 0.88f),
-                                border = BorderStroke(1.dp, ElectricViolet)
+                                    .padding(20.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                Column(
-                                    modifier = Modifier.padding(14.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally
+                                Text(
+                                    text = "Este capítulo aún no tiene servidores publicados en Doramasflix.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = TextSecondary
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Button(
+                                    onClick = onLoadPlayback,
+                                    colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet)
                                 ) {
-                                    Text(
-                                        text = "Este servidor tardó o falló al cargar.",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = Color.White
-                                    )
-                                    Spacer(modifier = Modifier.height(10.dp))
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        if (servers.size > 1) {
-                                            Button(
-                                                onClick = {
-                                                    selectedServerIdx = (selectedServerIdx + 1) % servers.size
-                                                    hasWebError = false
-                                                },
-                                                colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet)
-                                            ) {
-                                                Icon(Icons.Rounded.SwapHoriz, contentDescription = null)
-                                                Spacer(modifier = Modifier.width(4.dp))
-                                                Text("Siguiente servidor")
-                                            }
-                                        }
-                                        OutlinedButton(
-                                            onClick = {
-                                                hasWebError = false
-                                                reloadNonce++
-                                            },
-                                            border = BorderStroke(1.dp, PlumBorder)
-                                        ) {
-                                            Text("Reintentar", color = SoftLavender)
-                                        }
-                                    }
+                                    Icon(Icons.Rounded.Refresh, contentDescription = null)
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Verificar de nuevo")
                                 }
                             }
-                        }
-                    }
-
-                    if (isFullscreen) {
-                        // Toggle visibility button in fullscreen
-                        Surface(
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(12.dp)
-                                .size(38.dp),
-                            shape = CircleShape,
-                            color = ObsidianBlack.copy(alpha = 0.65f),
-                            border = BorderStroke(1.dp, PlumBorder.copy(alpha = 0.6f))
-                        ) {
-                            IconButton(onClick = { showFullscreenOverlay = !showFullscreenOverlay }) {
-                                Icon(
-                                    imageVector = if (showFullscreenOverlay) Icons.Rounded.VisibilityOff
-                                    else Icons.Rounded.Visibility,
-                                    contentDescription = "Mostrar u ocultar controles",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    // Fullscreen toggle overlay button
-                    if (!isFullscreen || showFullscreenOverlay) {
-                        Surface(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(10.dp)
-                                .size(40.dp),
-                            shape = CircleShape,
-                            color = ObsidianBlack.copy(alpha = 0.7f),
-                            border = BorderStroke(1.dp, PlumBorder.copy(alpha = 0.6f))
-                        ) {
-                            IconButton(
-                                onClick = { isFullscreen = !isFullscreen },
-                                modifier = Modifier.testTag("player_fullscreen_button")
-                            ) {
-                                Icon(
-                                    imageVector = if (isFullscreen) Icons.Rounded.FullscreenExit
-                                    else Icons.Rounded.Fullscreen,
-                                    contentDescription = "Pantalla completa",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    // Fullscreen bottom quick-controls overlay
-                    if (isFullscreen && showFullscreenOverlay) {
-                        Row(
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = ObsidianBlack.copy(alpha = 0.75f),
-                                border = BorderStroke(1.dp, PlumBorder)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    IconButton(onClick = {
-                                        runVideoJs("video.currentTime = Math.max(0, video.currentTime - 10);")
-                                    }) {
-                                        Icon(Icons.Rounded.Replay10, contentDescription = "-10s", tint = Color.White)
-                                    }
-                                    IconButton(onClick = {
-                                        isPaused = !isPaused
-                                        runVideoJs("if (video.paused) { video.play(); } else { video.pause(); }")
-                                    }) {
-                                        Icon(
-                                            if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                                            contentDescription = "Play/Pausa",
-                                            tint = NeonVioletGlow
-                                        )
-                                    }
-                                    IconButton(onClick = {
-                                        runVideoJs("video.currentTime = video.currentTime + 10;")
-                                    }) {
-                                        Icon(Icons.Rounded.Forward10, contentDescription = "+10s", tint = Color.White)
-                                    }
-                                    IconButton(onClick = {
-                                        runVideoJs("video.currentTime = Math.min((video.duration || 99999), video.currentTime + 85);")
-                                    }) {
-                                        Icon(Icons.Rounded.FastForward, contentDescription = "Omitir intro", tint = SoftLavender)
-                                    }
+                        } else {
+                            AdFreeWebPlayerBox(
+                                episodeSlug = episodeSlug,
+                                server = activeServer,
+                                reloadNonce = reloadNonce,
+                                playbackSpeed = playbackSpeed,
+                                onProgressChanged = { pct -> pageProgress = pct },
+                                onLoadError = { hasWebError = true },
+                                onWebViewReady = { webViewRef = it },
+                                onCustomViewChanged = { view ->
+                                    customFullscreenView = view
+                                    isFullscreen = view != null
                                 }
+                            )
+
+                            val fsView = customFullscreenView
+                            if (fsView != null) {
+                                AndroidView(
+                                    factory = {
+                                        (fsView.parent as? ViewGroup)?.removeView(fsView)
+                                        fsView
+                                    },
+                                    modifier = Modifier.fillMaxSize()
+                                )
                             }
 
-                            if (data.nextEpisode != null) {
+                            if (pageProgress in 1..95) {
+                                LinearProgressIndicator(
+                                    progress = { pageProgress / 100f },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .align(Alignment.BottomCenter)
+                                        .height(3.dp),
+                                    color = ElectricViolet,
+                                    trackColor = Color.Transparent
+                                )
+                            }
+
+                            if (hasWebError) {
                                 Surface(
                                     modifier = Modifier
-                                        .clickable {
-                                            isFullscreen = false
-                                            onNavigateEpisode(data.nextEpisode)
-                                        }
-                                        .testTag("player_fullscreen_next_button"),
-                                    shape = CircleShape,
-                                    color = ElectricViolet.copy(alpha = 0.92f)
+                                        .align(Alignment.Center)
+                                        .padding(16.dp),
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = ObsidianBlack.copy(alpha = 0.88f),
+                                    border = BorderStroke(1.dp, ElectricViolet)
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically
+                                    Column(
+                                        modifier = Modifier.padding(14.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
                                     ) {
                                         Text(
-                                            text = "Siguiente Cap.",
-                                            style = MaterialTheme.typography.labelLarge,
+                                            text = "Este servidor tardó o falló al cargar.",
+                                            style = MaterialTheme.typography.bodyMedium,
                                             color = Color.White
                                         )
-                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            if (servers.isNotEmpty()) {
+                                                Button(
+                                                    onClick = { showServerPicker = true },
+                                                    colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet)
+                                                ) {
+                                                    Icon(Icons.Rounded.SwapHoriz, contentDescription = null)
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text("Cambiar servidor")
+                                                }
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    hasWebError = false
+                                                    reloadNonce++
+                                                },
+                                                border = BorderStroke(1.dp, PlumBorder)
+                                            ) {
+                                                Text("Reintentar", color = SoftLavender)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Vertical mode: single small fullscreen expand button
+                        if (!isHorizontalLayout) {
+                            Surface(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(10.dp)
+                                    .size(38.dp),
+                                shape = CircleShape,
+                                color = ObsidianBlack.copy(alpha = 0.65f),
+                                border = BorderStroke(1.dp, PlumBorder.copy(alpha = 0.55f))
+                            ) {
+                                IconButton(
+                                    onClick = { isFullscreen = true },
+                                    modifier = Modifier.testTag("player_fullscreen_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Fullscreen,
+                                        contentDescription = "Pantalla completa",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        } else {
+                            // Horizontal mode: unobtrusive corner toggle pill when controls are hidden
+                            if (!showFullscreenOverlay) {
+                                Surface(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .statusBarsPadding()
+                                        .padding(10.dp)
+                                        .size(36.dp),
+                                    shape = CircleShape,
+                                    color = ObsidianBlack.copy(alpha = 0.42f),
+                                    border = BorderStroke(1.dp, PlumBorder.copy(alpha = 0.4f))
+                                ) {
+                                    IconButton(
+                                        onClick = {
+                                            showFullscreenOverlay = true
+                                            overlayInteractionTick++
+                                        },
+                                        modifier = Modifier.testTag("player_show_controls_button")
+                                    ) {
                                         Icon(
-                                            imageVector = Icons.Rounded.SkipNext,
-                                            contentDescription = "Siguiente capítulo",
-                                            tint = Color.White,
+                                            imageVector = Icons.Rounded.Tune,
+                                            contentDescription = "Mostrar controles",
+                                            tint = Color.White.copy(alpha = 0.9f),
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }
                                 }
                             }
+
+                            // Horizontal auto-hiding compact controls overlay (does not clutter when closed)
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = showFullscreenOverlay && !showServerPicker,
+                                enter = fadeIn(),
+                                exit = fadeOut(),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                Box(modifier = Modifier.fillMaxSize()) {
+                                    // Top slim translucent bar
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .align(Alignment.TopCenter)
+                                            .statusBarsPadding()
+                                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = ObsidianBlack.copy(alpha = 0.72f),
+                                            border = BorderStroke(1.dp, PlumBorder.copy(alpha = 0.6f))
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = "$doramaTitle • ${seasonNumber}x$episodeNumber",
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    color = Color.White,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            if (servers.isNotEmpty()) {
+                                                Surface(
+                                                    modifier = Modifier
+                                                        .clickable {
+                                                            showServerPicker = true
+                                                            overlayInteractionTick++
+                                                        }
+                                                        .testTag("player_fullscreen_servers_button"),
+                                                    shape = CircleShape,
+                                                    color = DeepVioletContainer.copy(alpha = 0.9f),
+                                                    border = BorderStroke(1.dp, ElectricViolet)
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Dns,
+                                                            contentDescription = "Servidores",
+                                                            tint = SoftLavender,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                        Spacer(modifier = Modifier.width(6.dp))
+                                                        Text(
+                                                            text = "Servidores",
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            color = Color.White
+                                                        )
+                                                    }
+                                                }
+                                            }
+
+                                            Surface(
+                                                modifier = Modifier.size(36.dp),
+                                                shape = CircleShape,
+                                                color = ObsidianBlack.copy(alpha = 0.72f),
+                                                border = BorderStroke(1.dp, PlumBorder.copy(alpha = 0.6f))
+                                            ) {
+                                                IconButton(
+                                                    onClick = { showFullscreenOverlay = false },
+                                                    modifier = Modifier.testTag("player_hide_controls_button")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.VisibilityOff,
+                                                        contentDescription = "Ocultar controles",
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(17.dp)
+                                                    )
+                                                }
+                                            }
+
+                                            Surface(
+                                                modifier = Modifier.size(36.dp),
+                                                shape = CircleShape,
+                                                color = ObsidianBlack.copy(alpha = 0.72f),
+                                                border = BorderStroke(1.dp, PlumBorder.copy(alpha = 0.6f))
+                                            ) {
+                                                IconButton(
+                                                    onClick = {
+                                                        isFullscreen = false
+                                                        showFullscreenOverlay = false
+                                                    },
+                                                    modifier = Modifier.testTag("player_fullscreen_button")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.FullscreenExit,
+                                                        contentDescription = "Salir de pantalla completa",
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(19.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Bottom compact pill bar
+                                    Row(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomCenter)
+                                            .navigationBarsPadding()
+                                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = ObsidianBlack.copy(alpha = 0.74f),
+                                            border = BorderStroke(1.dp, PlumBorder.copy(alpha = 0.7f))
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                IconButton(onClick = {
+                                                    overlayInteractionTick++
+                                                    runVideoJs("video.currentTime = Math.max(0, video.currentTime - 10);")
+                                                }) {
+                                                    Icon(Icons.Rounded.Replay10, contentDescription = "-10s", tint = Color.White)
+                                                }
+                                                IconButton(onClick = {
+                                                    overlayInteractionTick++
+                                                    isPaused = !isPaused
+                                                    runVideoJs("if (video.paused) { video.play(); } else { video.pause(); }")
+                                                }) {
+                                                    Icon(
+                                                        if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                                                        contentDescription = "Play/Pausa",
+                                                        tint = NeonVioletGlow
+                                                    )
+                                                }
+                                                IconButton(onClick = {
+                                                    overlayInteractionTick++
+                                                    runVideoJs("video.currentTime = video.currentTime + 10;")
+                                                }) {
+                                                    Icon(Icons.Rounded.Forward10, contentDescription = "+10s", tint = Color.White)
+                                                }
+                                                IconButton(onClick = {
+                                                    overlayInteractionTick++
+                                                    runVideoJs("video.currentTime = Math.min((video.duration || 99999), video.currentTime + 85);")
+                                                }) {
+                                                    Icon(
+                                                        Icons.Rounded.FastForward,
+                                                        contentDescription = "Omitir intro",
+                                                        tint = SoftLavender
+                                                    )
+                                                }
+                                                IconButton(onClick = {
+                                                    overlayInteractionTick++
+                                                    hasWebError = false
+                                                    reloadNonce++
+                                                }) {
+                                                    Icon(Icons.Rounded.Refresh, contentDescription = "Recargar", tint = Color.White)
+                                                }
+                                            }
+                                        }
+
+                                        if (data.nextEpisode != null) {
+                                            Surface(
+                                                modifier = Modifier
+                                                    .clickable {
+                                                        showFullscreenOverlay = false
+                                                        onNavigateEpisode(data.nextEpisode)
+                                                    }
+                                                    .testTag("player_fullscreen_next_button"),
+                                                shape = CircleShape,
+                                                color = ElectricViolet.copy(alpha = 0.92f)
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Text(
+                                                        text = "Siguiente",
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        color = Color.White
+                                                    )
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.SkipNext,
+                                                        contentDescription = "Siguiente capítulo",
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (!isHorizontalLayout && playbackState is UiState.Success) {
+                val data = playbackState.data
+                val servers = data.servers
+                val activeServer = servers.getOrNull(selectedServerIdx)
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(16.dp)
+                ) {
+                    // Playback Control Bar (without seek bar, with Omitir Intro)
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        color = PlumSurface,
+                        border = BorderStroke(1.dp, PlumBorder)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            PlayerControlIcon(
+                                icon = Icons.Rounded.Replay10,
+                                label = "-10s",
+                                tag = "player_rewind_button",
+                                onClick = {
+                                    runVideoJs("video.currentTime = Math.max(0, video.currentTime - 10);")
+                                }
+                            )
+                            PlayerControlIcon(
+                                icon = if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                                label = if (isPaused) "Play" else "Pausa",
+                                tag = "player_play_pause_button",
+                                highlighted = true,
+                                onClick = {
+                                    isPaused = !isPaused
+                                    runVideoJs("if (video.paused) { video.play(); } else { video.pause(); }")
+                                }
+                            )
+                            PlayerControlIcon(
+                                icon = Icons.Rounded.Forward10,
+                                label = "+10s",
+                                tag = "player_forward_button",
+                                onClick = {
+                                    runVideoJs("video.currentTime = video.currentTime + 10;")
+                                }
+                            )
+                            PlayerControlIcon(
+                                icon = Icons.Rounded.FastForward,
+                                label = "Omitir intro",
+                                tag = "player_skip_intro_button",
+                                onClick = {
+                                    runVideoJs("video.currentTime = Math.min((video.duration || 99999), video.currentTime + 85);")
+                                }
+                            )
+                            PlayerControlIcon(
+                                icon = Icons.Rounded.Speed,
+                                label = "${playbackSpeed}x",
+                                tag = "player_speed_button",
+                                onClick = {
+                                    playbackSpeed = when (playbackSpeed) {
+                                        1.0f -> 1.25f
+                                        1.25f -> 1.5f
+                                        1.5f -> 2.0f
+                                        else -> 1.0f
+                                    }
+                                    runVideoJs("video.playbackRate = $playbackSpeed;")
+                                }
+                            )
+                            PlayerControlIcon(
+                                icon = Icons.Rounded.Refresh,
+                                label = "Recargar",
+                                tag = "player_reload_button",
+                                onClick = {
+                                    hasWebError = false
+                                    reloadNonce++
+                                }
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    // Prev / Next Episode Navigation Buttons
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { data.prevEpisode?.let(onNavigateEpisode) },
+                            enabled = data.prevEpisode != null,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (data.prevEpisode != null) PlumBorder else PlumBorder.copy(alpha = 0.35f)
+                            ),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = PlumSurface,
+                                contentColor = Color.White,
+                                disabledContentColor = TextSecondary.copy(alpha = 0.45f)
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("player_prev_episode_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SkipPrevious,
+                                contentDescription = "Capítulo anterior",
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Cap. Anterior",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        Button(
+                            onClick = { data.nextEpisode?.let(onNavigateEpisode) },
+                            enabled = data.nextEpisode != null,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = ElectricViolet,
+                                contentColor = Color.White,
+                                disabledContainerColor = PlumSurface,
+                                disabledContentColor = TextSecondary.copy(alpha = 0.45f)
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("player_next_episode_button")
+                        ) {
+                            Text(
+                                text = "Siguiente Cap.",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Icon(
+                                imageVector = Icons.Rounded.SkipNext,
+                                contentDescription = "Siguiente capítulo",
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    // Dedicated Single "Servidores" Button (opens modal picker)
+                    if (servers.isNotEmpty()) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { showServerPicker = true }
+                                .testTag("player_servers_button"),
+                            shape = RoundedCornerShape(16.dp),
+                            color = PlumSurface,
+                            border = BorderStroke(1.dp, ElectricViolet.copy(alpha = 0.65f))
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Surface(
+                                    modifier = Modifier.size(40.dp),
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = DeepVioletContainer
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Dns,
+                                            contentDescription = "Servidores",
+                                            tint = NeonVioletGlow,
+                                            modifier = Modifier.size(21.dp)
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Servidores (${servers.size})",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = Color.White
+                                    )
+                                    if (activeServer != null) {
+                                        Text(
+                                            text = "${activeServer.serverName} • ${activeServer.languageLabel}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = SoftLavender,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = "Cambiar",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = NeonVioletGlow
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowRight,
+                                    contentDescription = null,
+                                    tint = NeonVioletGlow
+                                )
+                            }
+                        }
+                    }
+
+                    // Quick Season Episodes Switcher
+                    if (data.siblingEpisodes.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(20.dp))
+                        Text(
+                            text = "Capítulos disponibles (${data.siblingEpisodes.size})",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = Color.White
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(end = 8.dp)
+                        ) {
+                            items(data.siblingEpisodes, key = { it.slug }) { ep ->
+                                val isCurrent = ep.slug == episodeSlug
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (isCurrent) ElectricViolet else PlumSurface,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isCurrent) NeonVioletGlow else PlumBorder
+                                    ),
+                                    modifier = Modifier
+                                        .clickable(enabled = !isCurrent) {
+                                            onNavigateEpisode(ep)
+                                        }
+                                        .testTag("player_ep_chip_${ep.slug}")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        Text(
+                                            text = "${ep.seasonNumber}x${ep.episodeNumber}",
+                                            style = MaterialTheme.typography.labelLarge.copy(
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            color = if (isCurrent) Color.White else SoftLavender
+                                        )
+                                        Text(
+                                            text = if (isCurrent) "Viendo" else "Cap. ${ep.episodeNumber}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (isCurrent) Color.White.copy(alpha = 0.9f) else TextSecondary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(18.dp))
+
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = PlumSurface,
+                        border = BorderStroke(1.dp, PlumBorder)
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Text(
+                                text = "Reproductor Lixdora optimizado sin anuncios",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = SoftLavender
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "Usa Omitir intro (+85s), -10s / +10s o presiona Servidores en vertical u horizontal para cambiar de idioma sin salir.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
                         }
                     }
                 }
             }
         }
 
-        if (!isFullscreen && playbackState is UiState.Success) {
-            val data = playbackState.data
-            val servers = data.servers
+        // In-player Server Picker Modal (works smoothly in both horizontal and vertical)
+        val successData = (playbackState as? UiState.Success)?.data
+        if (showServerPicker && successData != null) {
+            val servers = successData.servers
+            val indexedServers = remember(servers) { servers.mapIndexed { idx, srv -> idx to srv } }
+            val spanishServers = remember(indexedServers) { indexedServers.filter { it.second.isSpanish } }
+            val originalServers = remember(indexedServers) { indexedServers.filter { !it.second.isSpanish } }
 
-            Column(
+            Box(
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(16.dp)
+                    .fillMaxSize()
+                    .background(ObsidianBlack.copy(alpha = 0.80f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { showServerPicker = false }
+                    .padding(18.dp),
+                contentAlignment = Alignment.Center
             ) {
-                // Playback Control Bar (without seek bar, with Omitir Intro)
                 Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 500.dp)
+                        .heightIn(max = 430.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { /* consume click inside card */ }
+                        .testTag("player_servers_modal"),
+                    shape = RoundedCornerShape(20.dp),
                     color = PlumSurface,
-                    border = BorderStroke(1.dp, PlumBorder)
+                    border = BorderStroke(1.dp, ElectricViolet)
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        PlayerControlIcon(
-                            icon = Icons.Rounded.Replay10,
-                            label = "-10s",
-                            tag = "player_rewind_button",
-                            onClick = {
-                                runVideoJs("video.currentTime = Math.max(0, video.currentTime - 10);")
+                    Column(modifier = Modifier.padding(18.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Hd,
+                                    contentDescription = null,
+                                    tint = NeonVioletGlow
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Elegir servidor",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = Color.White
+                                )
                             }
-                        )
-                        PlayerControlIcon(
-                            icon = if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                            label = if (isPaused) "Play" else "Pausa",
-                            tag = "player_play_pause_button",
-                            highlighted = true,
-                            onClick = {
-                                isPaused = !isPaused
-                                runVideoJs("if (video.paused) { video.play(); } else { video.pause(); }")
-                            }
-                        )
-                        PlayerControlIcon(
-                            icon = Icons.Rounded.Forward10,
-                            label = "+10s",
-                            tag = "player_forward_button",
-                            onClick = {
-                                runVideoJs("video.currentTime = video.currentTime + 10;")
-                            }
-                        )
-                        PlayerControlIcon(
-                            icon = Icons.Rounded.FastForward,
-                            label = "Omitir intro",
-                            tag = "player_skip_intro_button",
-                            onClick = {
-                                runVideoJs("video.currentTime = Math.min((video.duration || 99999), video.currentTime + 85);")
-                            }
-                        )
-                        PlayerControlIcon(
-                            icon = Icons.Rounded.Speed,
-                            label = "${playbackSpeed}x",
-                            tag = "player_speed_button",
-                            onClick = {
-                                playbackSpeed = when (playbackSpeed) {
-                                    1.0f -> 1.25f
-                                    1.25f -> 1.5f
-                                    1.5f -> 2.0f
-                                    else -> 1.0f
-                                }
-                                runVideoJs("video.playbackRate = $playbackSpeed;")
-                            }
-                        )
-                        PlayerControlIcon(
-                            icon = Icons.Rounded.Refresh,
-                            label = "Recargar",
-                            tag = "player_reload_button",
-                            onClick = {
-                                hasWebError = false
-                                reloadNonce++
-                            }
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                // Prev / Next Episode Navigation Buttons
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = { data.prevEpisode?.let(onNavigateEpisode) },
-                        enabled = data.prevEpisode != null,
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(
-                            1.dp,
-                            if (data.prevEpisode != null) PlumBorder else PlumBorder.copy(alpha = 0.35f)
-                        ),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = PlumSurface,
-                            contentColor = Color.White,
-                            disabledContentColor = TextSecondary.copy(alpha = 0.45f)
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("player_prev_episode_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.SkipPrevious,
-                            contentDescription = "Capítulo anterior",
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "Cap. Anterior",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    Button(
-                        onClick = { data.nextEpisode?.let(onNavigateEpisode) },
-                        enabled = data.nextEpisode != null,
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = ElectricViolet,
-                            contentColor = Color.White,
-                            disabledContainerColor = PlumSurface,
-                            disabledContentColor = TextSecondary.copy(alpha = 0.45f)
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("player_next_episode_button")
-                    ) {
-                        Text(
-                            text = "Siguiente Cap.",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Icon(
-                            imageVector = Icons.Rounded.SkipNext,
-                            contentDescription = "Siguiente capítulo",
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(18.dp))
-
-                // Separated Spanish & Original Language Servers
-                val indexedServers = remember(servers) { servers.mapIndexed { idx, srv -> idx to srv } }
-                val spanishServers = remember(indexedServers) { indexedServers.filter { it.second.isSpanish } }
-                val originalServers = remember(indexedServers) { indexedServers.filter { !it.second.isSpanish } }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Rounded.Hd,
-                            contentDescription = null,
-                            tint = ElectricViolet
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = stringResource(R.string.select_server),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = Color.White
-                        )
-                    }
-                    if (servers.size > 1) {
-                        Text(
-                            text = "Cambiar mirror",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = NeonVioletGlow,
-                            modifier = Modifier
-                                .clickable {
-                                    selectedServerIdx = (selectedServerIdx + 1) % servers.size
-                                    hasWebError = false
-                                    isPaused = false
-                                }
-                                .testTag("player_switch_next_server")
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                // Spanish Servers Group
-                ServerLanguageGroup(
-                    title = "Español (Latino / Castellano)",
-                    emptyText = "No hay audio en español para este capítulo.",
-                    items = spanishServers,
-                    selectedServerIdx = selectedServerIdx,
-                    tagPrefix = "server_es",
-                    onSelect = { idx ->
-                        selectedServerIdx = idx
-                        hasWebError = false
-                        reloadNonce++
-                        isPaused = false
-                    }
-                )
-
-                Spacer(modifier = Modifier.height(12.dp))
-
-                // Original Language Servers Group
-                ServerLanguageGroup(
-                    title = "Idioma Original (Sub Español)",
-                    emptyText = "No hay servidores en idioma original para este capítulo.",
-                    items = originalServers,
-                    selectedServerIdx = selectedServerIdx,
-                    tagPrefix = "server_orig",
-                    onSelect = { idx ->
-                        selectedServerIdx = idx
-                        hasWebError = false
-                        reloadNonce++
-                        isPaused = false
-                    }
-                )
-
-                // Quick Season Episodes Switcher
-                if (data.siblingEpisodes.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(20.dp))
-                    Text(
-                        text = "Capítulos disponibles (${data.siblingEpisodes.size})",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = Color.White
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        contentPadding = PaddingValues(end = 8.dp)
-                    ) {
-                        items(data.siblingEpisodes, key = { it.slug }) { ep ->
-                            val isCurrent = ep.slug == episodeSlug
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (isCurrent) ElectricViolet else PlumSurface,
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (isCurrent) NeonVioletGlow else PlumBorder
-                                ),
-                                modifier = Modifier
-                                    .clickable(enabled = !isCurrent) {
-                                        onNavigateEpisode(ep)
-                                    }
-                                    .testTag("player_ep_chip_${ep.slug}")
+                            IconButton(
+                                onClick = { showServerPicker = false },
+                                modifier = Modifier.testTag("player_servers_close_button")
                             ) {
-                                Column(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally
-                                ) {
-                                    Text(
-                                        text = "${ep.seasonNumber}x${ep.episodeNumber}",
-                                        style = MaterialTheme.typography.labelLarge.copy(
-                                            fontWeight = FontWeight.Bold
-                                        ),
-                                        color = if (isCurrent) Color.White else SoftLavender
-                                    )
-                                    Text(
-                                        text = if (isCurrent) "Viendo" else "Cap. ${ep.episodeNumber}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (isCurrent) Color.White.copy(alpha = 0.9f) else TextSecondary
-                                    )
-                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Cerrar servidores",
+                                    tint = TextSecondary
+                                )
                             }
                         }
-                    }
-                }
 
-                Spacer(modifier = Modifier.height(18.dp))
+                        Spacer(modifier = Modifier.height(10.dp))
 
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                    color = PlumSurface,
-                    border = BorderStroke(1.dp, PlumBorder)
-                ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Text(
-                            text = "Reproductor Lixdora optimizado sin anuncios",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = SoftLavender
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "Usa Omitir intro (+85s), -10s / +10s o cambia entre servidores en Español e Idioma Original sin salir de la app.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary
-                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            ServerModalSection(
+                                title = "Español (Latino / Castellano)",
+                                emptyText = "No hay audio en español para este capítulo.",
+                                items = spanishServers,
+                                selectedServerIdx = selectedServerIdx,
+                                tagPrefix = "server_es",
+                                onSelect = { idx ->
+                                    selectedServerIdx = idx
+                                    hasWebError = false
+                                    reloadNonce++
+                                    isPaused = false
+                                    showServerPicker = false
+                                }
+                            )
+
+                            ServerModalSection(
+                                title = "Idioma Original (Sub Español)",
+                                emptyText = "No hay servidores en idioma original para este capítulo.",
+                                items = originalServers,
+                                selectedServerIdx = selectedServerIdx,
+                                tagPrefix = "server_orig",
+                                onSelect = { idx ->
+                                    selectedServerIdx = idx
+                                    hasWebError = false
+                                    reloadNonce++
+                                    isPaused = false
+                                    showServerPicker = false
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -1019,7 +1281,7 @@ fun PlayerScreen(
 }
 
 @Composable
-private fun ServerLanguageGroup(
+private fun ServerModalSection(
     title: String,
     emptyText: String,
     items: List<Pair<Int, VideoServer>>,
@@ -1030,7 +1292,7 @@ private fun ServerLanguageGroup(
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(bottom = 6.dp)
+            modifier = Modifier.padding(bottom = 8.dp)
         ) {
             Icon(
                 imageVector = Icons.Rounded.Translate,
@@ -1053,27 +1315,50 @@ private fun ServerLanguageGroup(
                 modifier = Modifier.padding(vertical = 2.dp)
             )
         } else {
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(end = 8.dp)
-            ) {
-                itemsIndexed(items) { pos, (globalIdx, srv) ->
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items.forEachIndexed { pos, (globalIdx, srv) ->
                     val selected = globalIdx == selectedServerIdx
-                    FilterChip(
-                        selected = selected,
-                        onClick = { onSelect(globalIdx) },
-                        label = {
-                            Text("${srv.serverName} • ${srv.languageLabel}")
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = DeepVioletContainer,
-                            selectedLabelColor = SoftLavender,
-                            containerColor = PlumSurface,
-                            labelColor = TextSecondary
-                        ),
-                        border = BorderStroke(1.dp, if (selected) ElectricViolet else PlumBorder),
-                        modifier = Modifier.testTag("${tagPrefix}_$pos")
-                    )
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelect(globalIdx) }
+                            .testTag("${tagPrefix}_$pos"),
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (selected) DeepVioletContainer else ObsidianBlack,
+                        border = BorderStroke(
+                            1.dp,
+                            if (selected) ElectricViolet else PlumBorder
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = srv.serverName,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = Color.White
+                                )
+                                Text(
+                                    text = srv.languageLabel,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (selected) SoftLavender else TextSecondary
+                                )
+                            }
+                            if (selected) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CheckCircle,
+                                    contentDescription = "Servidor seleccionado",
+                                    tint = NeonVioletGlow,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1169,7 +1454,6 @@ private fun AdFreeWebPlayerBox(
                 settings.apply {
                     javaScriptEnabled = true
                     domStorageEnabled = true
-                    databaseEnabled = true
                     mediaPlaybackRequiresUserGesture = false
                     setSupportMultipleWindows(true)
                     javaScriptCanOpenWindowsAutomatically = false
