@@ -492,12 +492,24 @@ private fun HeroCarousel(
 
 @Composable
 private fun SectionTitle(text: String) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.titleLarge,
-        color = Color.White,
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 22.dp, bottom = 12.dp)
-    )
+    ) {
+        Box(
+            modifier = Modifier
+                .width(4.dp)
+                .height(20.dp)
+                .clip(CircleShape)
+                .background(Brush.verticalGradient(listOf(OrchidPink, ElectricViolet)))
+        )
+        Spacer(modifier = Modifier.width(10.dp))
+        Text(
+            text = text,
+            style = MaterialTheme.typography.titleLarge,
+            color = Color.White
+        )
+    }
 }
 
 @Composable

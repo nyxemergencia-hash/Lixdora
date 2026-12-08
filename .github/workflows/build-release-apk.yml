@@ -78,6 +78,14 @@ jobs:
           echo "tag=v$VERSION_NAME" >> "$GITHUB_OUTPUT"
           echo "Detected Lixdora v$VERSION_NAME (Build $VERSION_CODE)"
 
+      - name: Cache Robolectric SDK artifacts
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: ${{ runner.os }}-robolectric-m2-${{ hashFiles('gradle/libs.versions.toml', 'app/build.gradle.kts') }}
+          restore-keys: |
+            ${{ runner.os }}-robolectric-m2-
+
       - name: Run unit tests
         run: $GRADLE_CMD :app:testDebugUnitTest --no-daemon
 

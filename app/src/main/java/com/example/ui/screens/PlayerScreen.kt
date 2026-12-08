@@ -51,23 +51,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.FastForward
-import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Hd
-import androidx.compose.material.icons.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
-import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Tune
@@ -94,7 +89,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -115,7 +109,6 @@ import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.NeonVioletGlow
 import com.example.ui.theme.ObsidianBlack
 import com.example.ui.theme.PlumBorder
-import com.example.ui.theme.PlumElevated
 import com.example.ui.theme.PlumSurface
 import com.example.ui.theme.SoftLavender
 import com.example.ui.theme.SuccessMint
@@ -206,8 +199,6 @@ fun PlayerScreen(
     var showFullscreenOverlay by remember { mutableStateOf(false) }
     var overlayInteractionTick by remember { mutableIntStateOf(0) }
     var showServerPicker by remember { mutableStateOf(false) }
-    var isPaused by remember(episodeSlug) { mutableStateOf(false) }
-    var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
 
     var pageProgress by remember(episodeSlug, selectedServerIdx, reloadNonce) { mutableIntStateOf(0) }
     var hasWebError by remember(episodeSlug, selectedServerIdx, reloadNonce) { mutableStateOf(false) }
@@ -299,13 +290,11 @@ fun PlayerScreen(
                 ) { raw ->
                     val cleaned = raw?.trim('"')?.trim().orEmpty()
                     val parts = cleaned.split("|")
-                    if (parts.size == 3) {
+                    if (parts.size >= 2) {
                         val pos = parts[0].toFloatOrNull()
                         val dur = parts[1].toFloatOrNull()
-                        val pausedFlag = parts[2] == "1"
                         if (pos != null && pos >= 0f) currentPosSec = pos
                         if (dur != null && dur > 0f && !dur.isNaN()) durationSec = dur
-                        isPaused = pausedFlag
                         if (pos != null && dur != null && dur > 0f) {
                             onSaveProgress((pos * 1000f).toLong(), (dur * 1000f).toLong())
                         }
@@ -532,7 +521,6 @@ fun PlayerScreen(
                                 episodeSlug = episodeSlug,
                                 server = activeServer,
                                 reloadNonce = reloadNonce,
-                                playbackSpeed = playbackSpeed,
                                 onProgressChanged = { pct -> pageProgress = pct },
                                 onLoadError = { hasWebError = true },
                                 onWebViewReady = { webViewRef = it },
@@ -671,39 +659,68 @@ fun PlayerScreen(
                                 modifier = Modifier.fillMaxSize()
                             ) {
                                 Box(modifier = Modifier.fillMaxSize()) {
-                                    // Top slim translucent bar
+                                    // Slim floating top bar only (never overlaps server's own bottom video controls)
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .align(Alignment.TopCenter)
                                             .statusBarsPadding()
-                                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
                                         Surface(
+                                            modifier = Modifier.weight(1f, fill = false),
                                             shape = CircleShape,
-                                            color = ObsidianBlack.copy(alpha = 0.72f),
-                                            border = BorderStroke(1.dp, PlumBorder.copy(alpha = 0.6f))
+                                            color = ObsidianBlack.copy(alpha = 0.76f),
+                                            border = BorderStroke(1.dp, PlumBorder.copy(alpha = 0.65f))
                                         ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Text(
-                                                    text = "$doramaTitle • ${seasonNumber}x$episodeNumber",
-                                                    style = MaterialTheme.typography.labelLarge,
-                                                    color = Color.White,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
+                                            Text(
+                                                text = "$doramaTitle • ${seasonNumber}x$episodeNumber",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = Color.White,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                            )
                                         }
 
+                                        Spacer(modifier = Modifier.width(8.dp))
+
                                         Row(
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
+                                            Surface(
+                                                modifier = Modifier
+                                                    .clickable {
+                                                        overlayInteractionTick++
+                                                        runVideoJs("video.currentTime = Math.min((video.duration || 99999), video.currentTime + 85);")
+                                                    }
+                                                    .testTag("player_fullscreen_skip_intro_button"),
+                                                shape = CircleShape,
+                                                color = ObsidianBlack.copy(alpha = 0.78f),
+                                                border = BorderStroke(1.dp, NeonVioletGlow.copy(alpha = 0.65f))
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.FastForward,
+                                                        contentDescription = "Omitir intro",
+                                                        tint = SoftLavender,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text(
+                                                        text = "Intro",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = Color.White
+                                                    )
+                                                }
+                                            }
+
                                             if (servers.isNotEmpty()) {
                                                 Surface(
                                                     modifier = Modifier
@@ -713,11 +730,11 @@ fun PlayerScreen(
                                                         }
                                                         .testTag("player_fullscreen_servers_button"),
                                                     shape = CircleShape,
-                                                    color = DeepVioletContainer.copy(alpha = 0.9f),
+                                                    color = DeepVioletContainer.copy(alpha = 0.92f),
                                                     border = BorderStroke(1.dp, ElectricViolet)
                                                 ) {
                                                     Row(
-                                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                                                         verticalAlignment = Alignment.CenterVertically
                                                     ) {
                                                         Icon(
@@ -726,7 +743,7 @@ fun PlayerScreen(
                                                             tint = SoftLavender,
                                                             modifier = Modifier.size(16.dp)
                                                         )
-                                                        Spacer(modifier = Modifier.width(6.dp))
+                                                        Spacer(modifier = Modifier.width(5.dp))
                                                         Text(
                                                             text = "Servidores",
                                                             style = MaterialTheme.typography.labelMedium,
@@ -736,11 +753,65 @@ fun PlayerScreen(
                                                 }
                                             }
 
+                                            if (data.nextEpisode != null) {
+                                                Surface(
+                                                    modifier = Modifier
+                                                        .clickable {
+                                                            showFullscreenOverlay = false
+                                                            onNavigateEpisode(data.nextEpisode)
+                                                        }
+                                                        .testTag("player_fullscreen_next_button"),
+                                                    shape = CircleShape,
+                                                    color = ElectricViolet.copy(alpha = 0.94f)
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Text(
+                                                            text = "Sig.",
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            color = Color.White
+                                                        )
+                                                        Spacer(modifier = Modifier.width(2.dp))
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.SkipNext,
+                                                            contentDescription = "Siguiente capítulo",
+                                                            tint = Color.White,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+
                                             Surface(
-                                                modifier = Modifier.size(36.dp),
+                                                modifier = Modifier.size(34.dp),
                                                 shape = CircleShape,
-                                                color = ObsidianBlack.copy(alpha = 0.72f),
-                                                border = BorderStroke(1.dp, PlumBorder.copy(alpha = 0.6f))
+                                                color = ObsidianBlack.copy(alpha = 0.76f),
+                                                border = BorderStroke(1.dp, PlumBorder.copy(alpha = 0.65f))
+                                            ) {
+                                                IconButton(
+                                                    onClick = {
+                                                        overlayInteractionTick++
+                                                        hasWebError = false
+                                                        reloadNonce++
+                                                    },
+                                                    modifier = Modifier.testTag("player_fullscreen_reload_button")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Refresh,
+                                                        contentDescription = "Recargar servidor",
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            }
+
+                                            Surface(
+                                                modifier = Modifier.size(34.dp),
+                                                shape = CircleShape,
+                                                color = ObsidianBlack.copy(alpha = 0.76f),
+                                                border = BorderStroke(1.dp, PlumBorder.copy(alpha = 0.65f))
                                             ) {
                                                 IconButton(
                                                     onClick = { showFullscreenOverlay = false },
@@ -750,123 +821,32 @@ fun PlayerScreen(
                                                         imageVector = Icons.Rounded.VisibilityOff,
                                                         contentDescription = "Ocultar controles",
                                                         tint = Color.White,
-                                                        modifier = Modifier.size(17.dp)
+                                                        modifier = Modifier.size(16.dp)
                                                     )
                                                 }
                                             }
 
-                                            Surface(
-                                                modifier = Modifier.size(36.dp),
-                                                shape = CircleShape,
-                                                color = ObsidianBlack.copy(alpha = 0.72f),
-                                                border = BorderStroke(1.dp, PlumBorder.copy(alpha = 0.6f))
-                                            ) {
-                                                IconButton(
-                                                    onClick = {
-                                                        isFullscreen = false
-                                                        showFullscreenOverlay = false
-                                                    },
-                                                    modifier = Modifier.testTag("player_fullscreen_button")
+                                            if (isFullscreen) {
+                                                Surface(
+                                                    modifier = Modifier.size(34.dp),
+                                                    shape = CircleShape,
+                                                    color = ObsidianBlack.copy(alpha = 0.76f),
+                                                    border = BorderStroke(1.dp, PlumBorder.copy(alpha = 0.65f))
                                                 ) {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.FullscreenExit,
-                                                        contentDescription = "Salir de pantalla completa",
-                                                        tint = Color.White,
-                                                        modifier = Modifier.size(19.dp)
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    // Bottom compact pill bar
-                                    Row(
-                                        modifier = Modifier
-                                            .align(Alignment.BottomCenter)
-                                            .navigationBarsPadding()
-                                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = ObsidianBlack.copy(alpha = 0.74f),
-                                            border = BorderStroke(1.dp, PlumBorder.copy(alpha = 0.7f))
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                IconButton(onClick = {
-                                                    overlayInteractionTick++
-                                                    runVideoJs("video.currentTime = Math.max(0, video.currentTime - 10);")
-                                                }) {
-                                                    Icon(Icons.Rounded.Replay10, contentDescription = "-10s", tint = Color.White)
-                                                }
-                                                IconButton(onClick = {
-                                                    overlayInteractionTick++
-                                                    isPaused = !isPaused
-                                                    runVideoJs("if (video.paused) { video.play(); } else { video.pause(); }")
-                                                }) {
-                                                    Icon(
-                                                        if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                                                        contentDescription = "Play/Pausa",
-                                                        tint = NeonVioletGlow
-                                                    )
-                                                }
-                                                IconButton(onClick = {
-                                                    overlayInteractionTick++
-                                                    runVideoJs("video.currentTime = video.currentTime + 10;")
-                                                }) {
-                                                    Icon(Icons.Rounded.Forward10, contentDescription = "+10s", tint = Color.White)
-                                                }
-                                                IconButton(onClick = {
-                                                    overlayInteractionTick++
-                                                    runVideoJs("video.currentTime = Math.min((video.duration || 99999), video.currentTime + 85);")
-                                                }) {
-                                                    Icon(
-                                                        Icons.Rounded.FastForward,
-                                                        contentDescription = "Omitir intro",
-                                                        tint = SoftLavender
-                                                    )
-                                                }
-                                                IconButton(onClick = {
-                                                    overlayInteractionTick++
-                                                    hasWebError = false
-                                                    reloadNonce++
-                                                }) {
-                                                    Icon(Icons.Rounded.Refresh, contentDescription = "Recargar", tint = Color.White)
-                                                }
-                                            }
-                                        }
-
-                                        if (data.nextEpisode != null) {
-                                            Surface(
-                                                modifier = Modifier
-                                                    .clickable {
-                                                        showFullscreenOverlay = false
-                                                        onNavigateEpisode(data.nextEpisode)
+                                                    IconButton(
+                                                        onClick = {
+                                                            isFullscreen = false
+                                                            showFullscreenOverlay = false
+                                                        },
+                                                        modifier = Modifier.testTag("player_fullscreen_button")
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.FullscreenExit,
+                                                            contentDescription = "Salir de pantalla completa",
+                                                            tint = Color.White,
+                                                            modifier = Modifier.size(17.dp)
+                                                        )
                                                     }
-                                                    .testTag("player_fullscreen_next_button"),
-                                                shape = CircleShape,
-                                                color = ElectricViolet.copy(alpha = 0.92f)
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    Text(
-                                                        text = "Siguiente",
-                                                        style = MaterialTheme.typography.labelLarge,
-                                                        color = Color.White
-                                                    )
-                                                    Spacer(modifier = Modifier.width(4.dp))
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.SkipNext,
-                                                        contentDescription = "Siguiente capítulo",
-                                                        tint = Color.White,
-                                                        modifier = Modifier.size(18.dp)
-                                                    )
                                                 }
                                             }
                                         }
@@ -890,81 +870,66 @@ fun PlayerScreen(
                         .verticalScroll(rememberScrollState())
                         .padding(16.dp)
                 ) {
-                    // Playback Control Bar (without seek bar, with Omitir Intro)
-                    Surface(
+                    // Sleek non-duplicated actions (server embeds already provide play/pause/seek)
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
-                        color = PlumSurface,
-                        border = BorderStroke(1.dp, PlumBorder)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
+                        Button(
+                            onClick = {
+                                runVideoJs("video.currentTime = Math.min((video.duration || 99999), video.currentTime + 85);")
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = DeepVioletContainer,
+                                contentColor = SoftLavender
+                            ),
+                            border = BorderStroke(1.dp, ElectricViolet.copy(alpha = 0.7f)),
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 8.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            verticalAlignment = Alignment.CenterVertically
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("player_skip_intro_button")
                         ) {
-                            PlayerControlIcon(
-                                icon = Icons.Rounded.Replay10,
-                                label = "-10s",
-                                tag = "player_rewind_button",
-                                onClick = {
-                                    runVideoJs("video.currentTime = Math.max(0, video.currentTime - 10);")
-                                }
+                            Icon(
+                                imageVector = Icons.Rounded.FastForward,
+                                contentDescription = "Omitir intro",
+                                tint = NeonVioletGlow,
+                                modifier = Modifier.size(19.dp)
                             )
-                            PlayerControlIcon(
-                                icon = if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                                label = if (isPaused) "Play" else "Pausa",
-                                tag = "player_play_pause_button",
-                                highlighted = true,
-                                onClick = {
-                                    isPaused = !isPaused
-                                    runVideoJs("if (video.paused) { video.play(); } else { video.pause(); }")
-                                }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Omitir intro (+85s)",
+                                style = MaterialTheme.typography.labelLarge
                             )
-                            PlayerControlIcon(
-                                icon = Icons.Rounded.Forward10,
-                                label = "+10s",
-                                tag = "player_forward_button",
-                                onClick = {
-                                    runVideoJs("video.currentTime = video.currentTime + 10;")
-                                }
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                hasWebError = false
+                                reloadNonce++
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, PlumBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = PlumSurface,
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("player_reload_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Recargar servidor",
+                                modifier = Modifier.size(18.dp)
                             )
-                            PlayerControlIcon(
-                                icon = Icons.Rounded.FastForward,
-                                label = "Omitir intro",
-                                tag = "player_skip_intro_button",
-                                onClick = {
-                                    runVideoJs("video.currentTime = Math.min((video.duration || 99999), video.currentTime + 85);")
-                                }
-                            )
-                            PlayerControlIcon(
-                                icon = Icons.Rounded.Speed,
-                                label = "${playbackSpeed}x",
-                                tag = "player_speed_button",
-                                onClick = {
-                                    playbackSpeed = when (playbackSpeed) {
-                                        1.0f -> 1.25f
-                                        1.25f -> 1.5f
-                                        1.5f -> 2.0f
-                                        else -> 1.0f
-                                    }
-                                    runVideoJs("video.playbackRate = $playbackSpeed;")
-                                }
-                            )
-                            PlayerControlIcon(
-                                icon = Icons.Rounded.Refresh,
-                                label = "Recargar",
-                                tag = "player_reload_button",
-                                onClick = {
-                                    hasWebError = false
-                                    reloadNonce++
-                                }
-                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Recargar")
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
 
                     // Prev / Next Episode Navigation Buttons
                     Row(
@@ -1087,7 +1052,7 @@ fun PlayerScreen(
                                     color = NeonVioletGlow
                                 )
                                 Icon(
-                                    imageVector = Icons.Rounded.KeyboardArrowRight,
+                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                                     contentDescription = null,
                                     tint = NeonVioletGlow
                                 )
@@ -1145,28 +1110,6 @@ fun PlayerScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(18.dp))
-
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
-                        color = PlumSurface,
-                        border = BorderStroke(1.dp, PlumBorder)
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp)) {
-                            Text(
-                                text = "Reproductor Lixdora optimizado sin anuncios",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = SoftLavender
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "Usa Omitir intro (+85s), -10s / +10s o presiona Servidores en vertical u horizontal para cambiar de idioma sin salir.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextSecondary
-                            )
-                        }
-                    }
                 }
             }
         }
@@ -1253,7 +1196,6 @@ fun PlayerScreen(
                                     selectedServerIdx = idx
                                     hasWebError = false
                                     reloadNonce++
-                                    isPaused = false
                                     showServerPicker = false
                                 }
                             )
@@ -1268,7 +1210,6 @@ fun PlayerScreen(
                                     selectedServerIdx = idx
                                     hasWebError = false
                                     reloadNonce++
-                                    isPaused = false
                                     showServerPicker = false
                                 }
                             )
@@ -1365,53 +1306,12 @@ private fun ServerModalSection(
     }
 }
 
-@Composable
-private fun PlayerControlIcon(
-    icon: ImageVector,
-    label: String,
-    tag: String,
-    highlighted: Boolean = false,
-    onClick: () -> Unit
-) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier
-            .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 4.dp)
-            .testTag(tag)
-    ) {
-        Surface(
-            modifier = Modifier.size(if (highlighted) 42.dp else 36.dp),
-            shape = CircleShape,
-            color = if (highlighted) ElectricViolet else PlumElevated,
-            border = BorderStroke(1.dp, if (highlighted) NeonVioletGlow else PlumBorder)
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = label,
-                    tint = Color.White,
-                    modifier = Modifier.size(if (highlighted) 22.dp else 19.dp)
-                )
-            }
-        }
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = if (highlighted) SoftLavender else TextSecondary,
-            maxLines = 1
-        )
-    }
-}
-
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun AdFreeWebPlayerBox(
     episodeSlug: String,
     server: VideoServer,
     reloadNonce: Int,
-    playbackSpeed: Float,
     onProgressChanged: (Int) -> Unit,
     onLoadError: () -> Unit,
     onWebViewReady: (WebView) -> Unit,
@@ -1577,7 +1477,6 @@ private fun AdFreeWebPlayerBox(
                                       var v = doc.querySelector('video');
                                       if (v) {
                                         v.playsInline = true;
-                                        v.playbackRate = $playbackSpeed;
                                       }
                                     } catch (e) {}
                                   }

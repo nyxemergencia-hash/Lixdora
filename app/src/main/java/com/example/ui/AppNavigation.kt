@@ -3,6 +3,7 @@ package com.example.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -18,6 +19,7 @@ import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -70,6 +72,7 @@ import com.example.ui.theme.DeepVioletContainer
 import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.MidnightSurface
 import com.example.ui.theme.ObsidianBlack
+import com.example.ui.theme.PlumBorder
 import com.example.ui.theme.SoftLavender
 import com.example.ui.theme.TextSecondary
 import kotlinx.coroutines.launch
@@ -256,10 +259,15 @@ private fun LixdoraMainShell(
             },
             bottomBar = {
                 if (showChrome && !useRail) {
-                    NavigationBar(
-                        containerColor = MidnightSurface,
-                        tonalElevation = 0.dp
-                    ) {
+                    Column {
+                        HorizontalDivider(
+                            thickness = 1.dp,
+                            color = PlumBorder.copy(alpha = 0.55f)
+                        )
+                        NavigationBar(
+                            containerColor = MidnightSurface,
+                            tonalElevation = 0.dp
+                        ) {
                         TOP_TABS.forEach { tab ->
                             val selected = currentDestination?.hasRoute(tab.route::class) == true
                             NavigationBarItem(
@@ -294,6 +302,7 @@ private fun LixdoraMainShell(
                                 )
                             )
                         }
+                    }
                     }
                 }
             }

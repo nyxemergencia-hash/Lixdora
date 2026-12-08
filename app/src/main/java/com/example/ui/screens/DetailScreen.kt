@@ -73,6 +73,7 @@ import com.example.ui.theme.DeepVioletContainer
 import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.NeonVioletGlow
 import com.example.ui.theme.ObsidianBlack
+import com.example.ui.theme.OrchidPink
 import com.example.ui.theme.PlumBorder
 import com.example.ui.theme.PlumElevated
 import com.example.ui.theme.PlumSurface
@@ -383,11 +384,21 @@ fun DetailScreen(
                             )
 
                             Spacer(modifier = Modifier.height(22.dp))
-                            Text(
-                                text = "${stringResource(R.string.episodes_title)} (${displayedEpisodes.size})",
-                                style = MaterialTheme.typography.titleLarge,
-                                color = Color.White
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(4.dp)
+                                        .height(20.dp)
+                                        .clip(CircleShape)
+                                        .background(Brush.verticalGradient(listOf(OrchidPink, ElectricViolet)))
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = "${stringResource(R.string.episodes_title)} (${displayedEpisodes.size})",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = Color.White
+                                )
+                            }
 
                             if (detail.seasons.size > 1) {
                                 Spacer(modifier = Modifier.height(10.dp))
