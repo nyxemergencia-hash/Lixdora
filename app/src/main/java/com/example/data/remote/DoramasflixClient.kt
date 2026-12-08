@@ -1,0 +1,704 @@
+package com.example.data.remote
+
+import android.util.Base64
+import com.example.model.DoramaDetail
+import com.example.model.DoramaSummary
+import com.example.model.EpisodeItem
+import com.example.model.EpisodePlaybackData
+import com.example.model.HomeFeed
+import com.example.model.SeasonInfo
+import com.example.model.VideoServer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.CacheControl
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URLDecoder
+import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
+
+class DoramasflixClient {
+
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+
+    companion object {
+        private const val BASE_URL = "https://doramasflix.io"
+        private const val HOME_SUB_ES_URL = "https://doramasflix.io/?search=sub-espa%C3%B1ol"
+        private const val USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+    }
+
+    private suspend fun fetchHtml(url: String, referer: String = BASE_URL): String =
+        withContext(Dispatchers.IO) {
+            val request = Request.Builder()
+                .url(url)
+                .cacheControl(CacheControl.FORCE_NETWORK)
+                .header("User-Agent", USER_AGENT)
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("Accept-Language", "es-ES,es;q=0.9,en;q=0.8")
+                .header("Referer", referer)
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw IllegalStateException("HTTP ${response.code} al conectar con Doramasflix")
+                }
+                response.body?.string().orEmpty()
+            }
+        }
+
+    suspend fun fetchHomeFeed(): HomeFeed = withContext(Dispatchers.Default) {
+        val html = fetchHtml(HOME_SUB_ES_URL)
+        val rscText = extractRscPayload(html)
+
+        val featuredFromSlides = parseHeroSlides(rscText)
+        val anchorCards = parseAnchorCards(html)
+
+        val featured = if (featuredFromSlides.isNotEmpty()) {
+            featuredFromSlides
+        } else {
+            anchorCards.filter { it.contentType == "dorama" }.take(7)
+        }
+
+        val recentEpisodes = parseRecentEpisodes(html)
+        val doramas = anchorCards.filter { it.contentType == "dorama" }
+            .distinctBy { it.slug }
+        val movies = anchorCards.filter { it.contentType == "pelicula" }
+            .distinctBy { it.slug }
+
+        HomeFeed(
+            featured = featured.distinctBy { it.slug },
+            recentEpisodes = recentEpisodes.distinctBy { it.slug },
+            popularDoramas = doramas,
+            movies = movies
+        )
+    }
+
+    suspend fun fetchCatalog(type: String = "doramas", page: Int = 1): List<DoramaSummary> =
+        withContext(Dispatchers.Default) {
+            val path = if (type == "peliculas") "peliculas" else "doramas"
+            val url = if (page <= 1) "$BASE_URL/$path" else "$BASE_URL/$path?page=$page"
+            val html = fetchHtml(url)
+            parseAnchorCards(html)
+                .filter { card ->
+                    if (type == "peliculas") card.contentType == "pelicula"
+                    else card.contentType == "dorama"
+                }
+                .distinctBy { it.slug }
+        }
+
+    suspend fun searchCatalog(query: String): List<DoramaSummary> =
+        withContext(Dispatchers.Default) {
+            val trimmed = query.trim()
+            if (trimmed.isBlank()) return@withContext emptyList()
+            val encoded = URLEncoder.encode(trimmed, "UTF-8")
+            val html = fetchHtml("$BASE_URL/buscar?q=$encoded")
+            parseAnchorCards(html).distinctBy { "${it.contentType}_${it.slug}" }
+        }
+
+    suspend fun fetchDoramaDetail(slug: String, contentType: String = "dorama"): DoramaDetail =
+        withContext(Dispatchers.Default) {
+            val section = if (contentType == "pelicula") "peliculas" else "doramas"
+            val html = fetchHtml("$BASE_URL/$section/$slug")
+            val rsc = extractRscPayload(html)
+
+            val title = extractDetailTitle(html, rsc, slug)
+            val originalTitle = extractOriginalTitle(rsc, title)
+            val synopsis = extractSynopsis(rsc, html)
+            val posterUrl = extractPosterFromHtml(html, rsc)
+            val backdropUrl = extractBackdropFromRsc(rsc).ifBlank { posterUrl }
+            val genres = extractGenres(html)
+            val rating = extractRating(html)
+            val status = extractStatus(html)
+            val year = extractYear(html, rsc)
+            val seasons = extractSeasons(rsc)
+            val episodes = extractEpisodesFromDetail(rsc, html, posterUrl, slug, title, contentType)
+
+            DoramaDetail(
+                slug = slug,
+                title = title,
+                originalTitle = originalTitle,
+                synopsis = synopsis,
+                posterUrl = posterUrl,
+                backdropUrl = backdropUrl,
+                contentType = contentType,
+                year = year,
+                status = status,
+                rating = rating,
+                genres = genres,
+                seasons = seasons.ifEmpty { listOf(SeasonInfo(1, episodes.size.coerceAtLeast(1))) },
+                episodes = episodes
+            )
+        }
+
+    suspend fun fetchSeasonEpisodes(
+        doramaSlug: String,
+        doramaTitle: String,
+        fallbackStill: String,
+        seasonNumber: Int
+    ): List<EpisodeItem> = withContext(Dispatchers.Default) {
+        val probeSlug = "$doramaSlug-${seasonNumber}x1"
+        val html = runCatching { fetchHtml("$BASE_URL/capitulos/$probeSlug") }.getOrNull().orEmpty()
+        if (html.isBlank()) return@withContext emptyList()
+        val parsed = parseSiblingEpisodesFromHtml(html, doramaSlug, doramaTitle, fallbackStill)
+            .filter { it.seasonNumber == seasonNumber }
+        parsed.sortedBy { it.episodeNumber }
+    }
+
+    suspend fun fetchEpisodePlayback(
+        episodeSlug: String,
+        doramaSlug: String,
+        doramaTitle: String,
+        fallbackStill: String
+    ): EpisodePlaybackData = withContext(Dispatchers.Default) {
+        val normalizedPath = if (episodeSlug.startsWith("/")) episodeSlug else "/capitulos/$episodeSlug"
+        val html = fetchHtml("$BASE_URL$normalizedPath")
+        val rsc = extractRscPayload(html)
+
+        val servers = parseServersFromPayload(rsc)
+        val cleanDoramaSlug = doramaSlug.ifBlank {
+            episodeSlug.replace(Regex("""-\d+x\d+$"""), "")
+        }
+
+        val siblingsFromHtml = parseSiblingEpisodesFromHtml(
+            html = html,
+            doramaSlug = cleanDoramaSlug,
+            doramaTitle = doramaTitle,
+            fallbackStill = fallbackStill
+        )
+
+        val currentParsed = Regex("""-(\d+)x(\d+)$""").find(episodeSlug)
+        val curSeason = currentParsed?.groupValues?.get(1)?.toIntOrNull() ?: 1
+        val curEp = currentParsed?.groupValues?.get(2)?.toIntOrNull() ?: 1
+
+        val sortedSiblings = siblingsFromHtml
+            .distinctBy { it.slug }
+            .sortedWith(compareBy({ it.seasonNumber }, { it.episodeNumber }))
+
+        val curIdx = sortedSiblings.indexOfFirst { it.slug == episodeSlug }
+        val prevEp = when {
+            curIdx > 0 -> sortedSiblings[curIdx - 1]
+            curEp > 1 -> EpisodeItem(
+                id = "$cleanDoramaSlug-${curSeason}x${curEp - 1}",
+                slug = "$cleanDoramaSlug-${curSeason}x${curEp - 1}",
+                title = "$doramaTitle ${curSeason}x${curEp - 1}",
+                seasonNumber = curSeason,
+                episodeNumber = curEp - 1,
+                stillUrl = fallbackStill
+            )
+            else -> null
+        }
+
+        val nextEp = when {
+            curIdx >= 0 && curIdx + 1 < sortedSiblings.size -> sortedSiblings[curIdx + 1]
+            else -> null
+        }
+
+        EpisodePlaybackData(
+            episodeSlug = episodeSlug,
+            servers = servers,
+            siblingEpisodes = sortedSiblings,
+            prevEpisode = prevEp,
+            nextEpisode = nextEp
+        )
+    }
+
+    private fun parseSiblingEpisodesFromHtml(
+        html: String,
+        doramaSlug: String,
+        doramaTitle: String,
+        fallbackStill: String
+    ): List<EpisodeItem> {
+        val epRegex = Regex(
+            """<a\b[^>]*href="(/capitulos/([^"?#]+))"[^>]*>(.*?)</a>""",
+            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
+        )
+        val imgRegex = Regex("""<img[^>]+src="([^"]+)"""", RegexOption.IGNORE_CASE)
+        val cleanTitle = doramaTitle.ifBlank {
+            doramaSlug.split("-").joinToString(" ") { p -> p.replaceFirstChar { it.uppercase() } }
+        }
+
+        return epRegex.findAll(html).mapNotNull { match ->
+            val href = match.groupValues[1]
+            val slug = match.groupValues[2].trim()
+            if (doramaSlug.isNotBlank() && !slug.startsWith("$doramaSlug-")) return@mapNotNull null
+            val body = match.groupValues[3]
+            val rawImg = imgRegex.find(body)?.groupValues?.get(1).orEmpty()
+            val stillUrl = unwrapNextImageUrl(rawImg).ifBlank { fallbackStill }
+            val parsedNums = Regex("""-(\d+)x(\d+)$""").find(slug) ?: return@mapNotNull null
+            val seasonNum = parsedNums.groupValues[1].toIntOrNull() ?: 1
+            val epNum = parsedNums.groupValues[2].toIntOrNull() ?: 1
+
+            EpisodeItem(
+                id = slug,
+                slug = slug,
+                title = "$cleanTitle ${seasonNum}x$epNum",
+                seasonNumber = seasonNum,
+                episodeNumber = epNum,
+                stillUrl = stillUrl,
+                href = href
+            )
+        }.toList()
+    }
+
+    private fun extractRscPayload(html: String): String {
+        val pushRegex = Regex("""self\.__next_f\.push\(\[1,"(.*?)"\]\)""", RegexOption.DOT_MATCHES_ALL)
+        val raw = buildString {
+            pushRegex.findAll(html).forEach { match ->
+                append(match.groupValues[1])
+                append('\n')
+            }
+        }
+        return raw
+            .replace("\\\"", "\"")
+            .replace("\\\\", "\\")
+            .replace("\\n", "\n")
+            .replace("\\u003c", "<")
+            .replace("\\u003e", ">")
+            .replace("\\u0026", "&")
+    }
+
+    private fun parseHeroSlides(rsc: String): List<DoramaSummary> {
+        val marker = "\"slides\":["
+        val start = rsc.indexOf(marker)
+        if (start == -1) return emptyList()
+        val arrayStart = start + marker.length - 1
+        val jsonArrayText = extractBalancedJson(rsc, arrayStart, '[', ']') ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(jsonArrayText)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val href = obj.optString("href")
+                    val title = obj.optString("title")
+                    val rawImage = obj.optString("imageUrl")
+                    val rawType = obj.optString("type")
+                    if (href.isBlank() || title.isBlank()) continue
+                    val isMovie = href.startsWith("/peliculas/") || rawType.contains("Pel", ignoreCase = true)
+                    val slug = href.substringAfterLast("/").trim()
+                    val backdrop = toTmdbUrl(rawImage, "w1280")
+                    val poster = toTmdbUrl(rawImage, "w342")
+                    add(
+                        DoramaSummary(
+                            slug = slug,
+                            title = decodeHtmlEntities(title),
+                            posterUrl = poster,
+                            backdropUrl = backdrop,
+                            contentType = if (isMovie) "pelicula" else "dorama",
+                            badge = if (isMovie) "Película" else "Sub Español",
+                            href = href
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun parseAnchorCards(html: String): List<DoramaSummary> {
+        val cardRegex = Regex(
+            """<a\b([^>]*href="(/(doramas|peliculas)/([^"?#]+))"[^>]*)>(.*?)</a>""",
+            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
+        )
+        val imgRegex = Regex("""<img[^>]+src="([^"]+)"""", RegexOption.IGNORE_CASE)
+        val ariaRegex = Regex("""aria-label="([^"]+)"""", RegexOption.IGNORE_CASE)
+        val textTagRegex = Regex(""">([^<]+)<""")
+
+        val results = mutableListOf<DoramaSummary>()
+        for (match in cardRegex.findAll(html)) {
+            val attrs = match.groupValues[1]
+            val href = match.groupValues[2]
+            val section = match.groupValues[3]
+            val slug = match.groupValues[4].trim()
+            val body = match.groupValues[5]
+
+            if (slug.isBlank() || slug.contains("/")) continue
+
+            val rawImg = imgRegex.find(body)?.groupValues?.get(1).orEmpty()
+            val posterUrl = unwrapNextImageUrl(rawImg)
+            val ariaLabel = ariaRegex.find(attrs)?.groupValues?.get(1).orEmpty()
+                .removePrefix("Ver ")
+                .trim()
+
+            val texts = textTagRegex.findAll(body)
+                .map { decodeHtmlEntities(it.groupValues[1].trim()) }
+                .filter { it.isNotBlank() }
+                .toList()
+
+            val year = texts.firstOrNull { it.matches(Regex("""\d{4}""")) }.orEmpty()
+            val badge = texts.firstOrNull {
+                it.equals("En emisión", true) ||
+                    it.equals("Finalizado", true) ||
+                    it.equals("Sub Español", true)
+            } ?: "Sub Español"
+
+            val titleFromTexts = texts.firstOrNull { text ->
+                !text.equals("Dorama", true) &&
+                    !text.equals("Película", true) &&
+                    !text.equals("En emisión", true) &&
+                    !text.equals("Finalizado", true) &&
+                    !text.matches(Regex("""\d{4}"""))
+            }
+
+            val title = decodeHtmlEntities(
+                when {
+                    !titleFromTexts.isNullOrBlank() -> titleFromTexts
+                    ariaLabel.isNotBlank() -> ariaLabel
+                    else -> slug.replace("-", " ").replaceFirstChar { it.uppercase() }
+                }
+            )
+
+            val contentType = if (section == "peliculas") "pelicula" else "dorama"
+            val backdrop = if (posterUrl.contains("/w342/")) {
+                posterUrl.replace("/w342/", "/w780/")
+            } else {
+                posterUrl
+            }
+
+            results.add(
+                DoramaSummary(
+                    slug = slug,
+                    title = title,
+                    posterUrl = posterUrl,
+                    backdropUrl = backdrop,
+                    contentType = contentType,
+                    year = year,
+                    badge = badge,
+                    href = href
+                )
+            )
+        }
+        return results
+    }
+
+    private fun parseRecentEpisodes(html: String): List<EpisodeItem> {
+        val epRegex = Regex(
+            """<a\b[^>]*href="(/capitulos/([^"?#]+))"[^>]*>(.*?)</a>""",
+            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
+        )
+        val imgRegex = Regex("""<img[^>]+src="([^"]+)"""", RegexOption.IGNORE_CASE)
+
+        return epRegex.findAll(html).mapNotNull { match ->
+            val href = match.groupValues[1]
+            val slug = match.groupValues[2].trim()
+            val body = match.groupValues[3]
+            val rawImg = imgRegex.find(body)?.groupValues?.get(1).orEmpty()
+            val stillUrl = unwrapNextImageUrl(rawImg)
+            val parsedNums = Regex("""-(\d+)x(\d+)$""").find(slug)
+            val seasonNum = parsedNums?.groupValues?.get(1)?.toIntOrNull() ?: 1
+            val epNum = parsedNums?.groupValues?.get(2)?.toIntOrNull() ?: 1
+            val baseName = slug
+                .replace(Regex("""-\d+x\d+$"""), "")
+                .split("-")
+                .joinToString(" ") { part ->
+                    part.replaceFirstChar { ch -> ch.uppercase() }
+                }
+            EpisodeItem(
+                id = slug,
+                slug = slug,
+                title = "$baseName ${seasonNum}x$epNum",
+                seasonNumber = seasonNum,
+                episodeNumber = epNum,
+                stillUrl = stillUrl,
+                href = href
+            )
+        }.toList()
+    }
+
+    private fun extractDetailTitle(html: String, rsc: String, slug: String): String {
+        val nameEsMatch = Regex(""""name_es":"([^"]+)"""").find(rsc)?.groupValues?.get(1)
+        if (!nameEsMatch.isNullOrBlank()) return decodeHtmlEntities(nameEsMatch)
+        val h1Match = Regex("""<h1[^>]*>(.*?)</h1>""", RegexOption.DOT_MATCHES_ALL)
+            .find(html)?.groupValues?.get(1)
+            ?.replace(Regex("<[^>]+>"), "")
+            ?.trim()
+        if (!h1Match.isNullOrBlank()) return decodeHtmlEntities(h1Match)
+        return slug.replace("-", " ").replaceFirstChar { it.uppercase() }
+    }
+
+    private fun extractOriginalTitle(rsc: String, fallback: String): String {
+        val nameMatch = Regex(""""name":"([^"]+)","name_es":""").find(rsc)?.groupValues?.get(1)
+        return decodeHtmlEntities(nameMatch ?: fallback)
+    }
+
+    private fun extractSynopsis(rsc: String, html: String): String {
+        val overviewMatch = Regex(""""overview":"([^"]{20,})"""").find(rsc)?.groupValues?.get(1)
+        if (!overviewMatch.isNullOrBlank()) {
+            return decodeHtmlEntities(overviewMatch).replace(Regex("<[^>]+>"), "").trim()
+        }
+        val descMatches = Regex(""""description":"([^"]{35,})"""").findAll(rsc)
+        for (m in descMatches) {
+            val candidate = m.groupValues[1]
+            if (!candidate.contains("{brand}") && !candidate.contains("Doramasflix")) {
+                return decodeHtmlEntities(candidate).replace(Regex("<[^>]+>"), "").trim()
+            }
+        }
+        val metaDesc = Regex("""<meta\s+name="description"\s+content="([^"]+)"""")
+            .find(html)?.groupValues?.get(1)
+        return decodeHtmlEntities(metaDesc ?: "Dorama disponible en Sub Español en Lixdora.")
+    }
+
+    private fun extractPosterFromHtml(html: String, rsc: String): String {
+        val posterPath = Regex(""""poster_path":"(/[^"]+)"""").find(rsc)?.groupValues?.get(1)
+        if (!posterPath.isNullOrBlank()) return toTmdbUrl(posterPath, "w342")
+        val tmdbImg = Regex("""https://image\.tmdb\.org/t/p/w\d+/[^"&\s]+""").find(html)?.value
+        return tmdbImg.orEmpty()
+    }
+
+    private fun extractBackdropFromRsc(rsc: String): String {
+        val backdropPath = Regex(""""backdrop_path":"(/[^"]+)"""").find(rsc)?.groupValues?.get(1)
+        return if (!backdropPath.isNullOrBlank()) toTmdbUrl(backdropPath, "w1280") else ""
+    }
+
+    private fun extractGenres(html: String): List<String> {
+        val genreRegex = Regex("""href="/generos/[^"]+"[^>]*>([^<]+)<""")
+        return genreRegex.findAll(html)
+            .map { decodeHtmlEntities(it.groupValues[1].trim()) }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .toList()
+    }
+
+    private fun extractRating(html: String): String {
+        val ratingMatch = Regex("""viewBox="0 0 576 512".*?</svg>([\d.]+)""", RegexOption.DOT_MATCHES_ALL)
+            .find(html)?.groupValues?.get(1)
+        return ratingMatch ?: "4.8"
+    }
+
+    private fun extractStatus(html: String): String {
+        return Regex("""Estado</dt><dd[^>]*>([^<]+)</dd>""")
+            .find(html)?.groupValues?.get(1)?.trim() ?: "Disponible"
+    }
+
+    private fun extractYear(html: String, rsc: String): String {
+        val releaseDate = Regex(""""release_date":"(\d{4})""").find(rsc)?.groupValues?.get(1)
+        if (!releaseDate.isNullOrBlank()) return releaseDate
+        return Regex("""\b(19\d{2}|20\d{2})\b""").find(html)?.groupValues?.get(1).orEmpty()
+    }
+
+    private fun extractSeasons(rsc: String): List<SeasonInfo> {
+        val marker = "\"seasons\":["
+        val idx = rsc.indexOf(marker)
+        if (idx == -1) return emptyList()
+        val arrayText = extractBalancedJson(rsc, idx + marker.length - 1, '[', ']') ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(arrayText)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    add(
+                        SeasonInfo(
+                            seasonNumber = obj.optInt("season_number", i + 1),
+                            numberOfEpisodes = obj.optInt("number_of_episodes", 0)
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun extractEpisodesFromDetail(
+        rsc: String,
+        html: String,
+        fallbackStill: String,
+        slug: String,
+        title: String,
+        contentType: String
+    ): List<EpisodeItem> {
+        val marker = "\"initialEpisodes\":["
+        val idx = rsc.indexOf(marker)
+        if (idx != -1) {
+            val arrayText = extractBalancedJson(rsc, idx + marker.length - 1, '[', ']')
+            if (arrayText != null) {
+                val parsed = runCatching {
+                    val arr = JSONArray(arrayText)
+                    buildList {
+                        for (i in 0 until arr.length()) {
+                            val obj = arr.optJSONObject(i) ?: continue
+                            val epSlug = obj.optString("slug")
+                            if (epSlug.isBlank()) continue
+                            add(
+                                EpisodeItem(
+                                    id = obj.optString("id", epSlug),
+                                    slug = epSlug,
+                                    title = decodeHtmlEntities(obj.optString("title", epSlug)),
+                                    seasonNumber = obj.optInt("season_number", 1),
+                                    episodeNumber = obj.optInt("episode_number", i + 1),
+                                    stillUrl = obj.optString("stillUrl").ifBlank { fallbackStill },
+                                    dateString = obj.optString("dateString"),
+                                    href = obj.optString("href", "/capitulos/$epSlug")
+                                )
+                            )
+                        }
+                    }
+                }.getOrDefault(emptyList())
+                if (parsed.isNotEmpty()) return parsed.sortedBy { it.episodeNumber }
+            }
+        }
+
+        val fromHtml = parseRecentEpisodes(html).distinctBy { it.slug }.sortedBy { it.episodeNumber }
+        if (fromHtml.isNotEmpty()) return fromHtml
+
+        return if (contentType == "pelicula") {
+            listOf(
+                EpisodeItem(
+                    id = "${slug}-1x1",
+                    slug = "${slug}-1x1",
+                    title = "$title (Película)",
+                    seasonNumber = 1,
+                    episodeNumber = 1,
+                    stillUrl = fallbackStill,
+                    href = "/capitulos/${slug}-1x1"
+                )
+            )
+        } else {
+            emptyList()
+        }
+    }
+
+    private fun parseServersFromPayload(rsc: String): List<VideoServer> {
+        val tokenRegex = Regex(
+            """"server":"([^"]+)","lang":"([^"]+)"[^\}]*?"link":"(https://embedshortener\.co/e/([^"]+))""""
+        )
+        val altRegex = Regex(
+            """"link":"(https://embedshortener\.co/e/([^"]+))""""
+        )
+
+        val servers = mutableListOf<VideoServer>()
+        val seenUrls = mutableSetOf<String>()
+
+        fun addFromJwt(serverIdHint: String, langCodeHint: String, fullEmbedShortener: String, jwt: String) {
+            val decoded = decodeEmbedShortenerJwt(jwt) ?: return
+            val actualUrl = decoded.first
+            val serverId = decoded.second.ifBlank { serverIdHint }
+            if (!seenUrls.add(actualUrl)) return
+
+            val langLabel = when (langCodeHint) {
+                "13112", "es", "sub" -> "Sub Español"
+                else -> "Latino / Sub"
+            }
+
+            val isPrimeload = actualUrl.contains("primeload.co", ignoreCase = true)
+            val (friendlyName, playerUrl, priority) = when {
+                isPrimeload -> {
+                    val clean = actualUrl.replace("/embed/", "/player/")
+                    Triple("LixPlay HD", clean, 1)
+                }
+                actualUrl.contains("do7go", ignoreCase = true) || actualUrl.contains("dood", ignoreCase = true) -> {
+                    Triple("DoodStream", actualUrl, 2)
+                }
+                actualUrl.contains("bysefujedu", ignoreCase = true) || actualUrl.contains("filemoon", ignoreCase = true) -> {
+                    Triple("MoonStream", actualUrl, 3)
+                }
+                actualUrl.contains("voe", ignoreCase = true) -> {
+                    Triple("Voe HD", actualUrl, 4)
+                }
+                else -> {
+                    val host = Regex("""https?://(?:www\.)?([^/]+)""").find(actualUrl)?.groupValues?.get(1) ?: "Servidor"
+                    Triple(host.substringBefore(".").replaceFirstChar { it.uppercase() }, actualUrl, 5)
+                }
+            }
+
+            servers.add(
+                VideoServer(
+                    serverId = serverId,
+                    serverName = friendlyName,
+                    languageLabel = langLabel,
+                    embedUrl = actualUrl.ifBlank { fullEmbedShortener },
+                    directPlayerUrl = playerUrl,
+                    isPrimeload = isPrimeload,
+                    priority = priority
+                )
+            )
+        }
+
+        for (m in tokenRegex.findAll(rsc)) {
+            addFromJwt(m.groupValues[1], m.groupValues[2], m.groupValues[3], m.groupValues[4])
+        }
+        if (servers.isEmpty()) {
+            for (m in altRegex.findAll(rsc)) {
+                addFromJwt("srv", "13112", m.groupValues[1], m.groupValues[2])
+            }
+        }
+        return servers.sortedBy { it.priority }
+    }
+
+    private fun decodeEmbedShortenerJwt(jwt: String): Pair<String, String>? {
+        return runCatching {
+            val parts = jwt.split(".")
+            if (parts.size < 2) return null
+            val payloadBytes = Base64.decode(parts[1], Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
+            val json = JSONObject(String(payloadBytes, Charsets.UTF_8))
+            val encodedLink = json.optString("link")
+            if (encodedLink.isBlank()) return null
+            val linkBytes = Base64.decode(encodedLink, Base64.DEFAULT)
+            val realUrl = String(linkBytes, Charsets.UTF_8).trim()
+            val serverId = json.optString("server")
+            realUrl to serverId
+        }.getOrNull()
+    }
+
+    private fun unwrapNextImageUrl(raw: String): String {
+        if (raw.isBlank()) return ""
+        if (raw.startsWith("http")) return decodeHtmlEntities(raw)
+        if (raw.contains("/_next/image")) {
+            val urlParam = Regex("""[?&]url=([^&]+)""").find(raw)?.groupValues?.get(1)
+            if (!urlParam.isNullOrBlank()) {
+                return runCatching { URLDecoder.decode(urlParam, "UTF-8") }.getOrDefault("")
+            }
+        }
+        return if (raw.startsWith("/")) "$BASE_URL$raw" else raw
+    }
+
+    private fun toTmdbUrl(pathOrUrl: String, width: String): String {
+        if (pathOrUrl.isBlank()) return ""
+        if (pathOrUrl.startsWith("http")) return pathOrUrl
+        val clean = if (pathOrUrl.startsWith("/")) pathOrUrl else "/$pathOrUrl"
+        return "https://image.tmdb.org/t/p/$width$clean"
+    }
+
+    private fun extractBalancedJson(source: String, startIndex: Int, open: Char, close: Char): String? {
+        if (startIndex < 0 || startIndex >= source.length || source[startIndex] != open) return null
+        var depth = 0
+        var inString = false
+        var escape = false
+        for (i in startIndex until source.length) {
+            val c = source[i]
+            if (escape) {
+                escape = false
+                continue
+            }
+            if (c == '\\' && inString) {
+                escape = true
+                continue
+            }
+            if (c == '"') {
+                inString = !inString
+                continue
+            }
+            if (!inString) {
+                if (c == open) depth++
+                else if (c == close) {
+                    depth--
+                    if (depth == 0) return source.substring(startIndex, i + 1)
+                }
+            }
+        }
+        return null
+    }
+
+    private fun decodeHtmlEntities(text: String): String {
+        return text
+            .replace("&amp;", "&")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&#x27;", "'")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&nbsp;", " ")
+    }
+}

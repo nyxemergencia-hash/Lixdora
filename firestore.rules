@@ -1,0 +1,130 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500)) &&
+             data.preferredAudio is string && data.preferredAudio in ['sub', 'lat'] &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidWatchlistItem(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.slug is string && data.slug.size() >= 1 && data.slug.size() <= 160 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+             data.posterUrl is string && data.posterUrl.size() <= 500 &&
+             data.contentType is string && data.contentType in ['dorama', 'pelicula'] &&
+             data.year is string && data.year.size() <= 20 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidWatchProgress(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.doramaSlug is string && data.doramaSlug.size() >= 1 && data.doramaSlug.size() <= 160 &&
+             data.doramaTitle is string && data.doramaTitle.size() >= 1 && data.doramaTitle.size() <= 200 &&
+             data.posterUrl is string && data.posterUrl.size() <= 500 &&
+             data.episodeSlug is string && data.episodeSlug.size() >= 1 && data.episodeSlug.size() <= 200 &&
+             data.episodeTitle is string && data.episodeTitle.size() >= 1 && data.episodeTitle.size() <= 200 &&
+             data.seasonNumber is int && data.seasonNumber >= 0 && data.seasonNumber <= 100 &&
+             data.episodeNumber is int && data.episodeNumber >= 0 && data.episodeNumber <= 2000 &&
+             data.positionMs is int && data.positionMs >= 0 && data.positionMs <= 86400000 &&
+             data.durationMs is int && data.durationMs >= 0 && data.durationMs <= 86400000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) && isValidId(userId) &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'preferredAudio', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'photoUrl', 'preferredAudio', 'createdAt', 'updatedAt']) &&
+                       isValidUserProfile(incoming(), userId);
+
+      allow update: if isOwner(userId) && isValidId(userId) &&
+                       isValidUserProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'preferredAudio', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /watchlist/{doramaId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(doramaId);
+        allow list: if isOwner(userId) && isValidId(userId);
+
+        allow create: if isOwner(userId) && isValidId(userId) && isValidId(doramaId) &&
+                         incoming().keys().hasAll(['userId', 'slug', 'title', 'posterUrl', 'contentType', 'year', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'slug', 'title', 'posterUrl', 'contentType', 'year', 'createdAt', 'updatedAt']) &&
+                         isValidWatchlistItem(incoming(), userId);
+
+        allow update: if isOwner(userId) && isValidId(userId) && isValidId(doramaId) &&
+                         isValidWatchlistItem(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().slug == existing().slug &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'posterUrl', 'contentType', 'year', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(doramaId);
+      }
+
+      match /history/{doramaId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(doramaId);
+        allow list: if isOwner(userId) && isValidId(userId);
+
+        allow create: if isOwner(userId) && isValidId(userId) && isValidId(doramaId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'doramaSlug', 'doramaTitle', 'posterUrl',
+                           'episodeSlug', 'episodeTitle', 'seasonNumber', 'episodeNumber',
+                           'positionMs', 'durationMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'doramaSlug', 'doramaTitle', 'posterUrl',
+                           'episodeSlug', 'episodeTitle', 'seasonNumber', 'episodeNumber',
+                           'positionMs', 'durationMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidWatchProgress(incoming(), userId);
+
+        allow update: if isOwner(userId) && isValidId(userId) && isValidId(doramaId) &&
+                         isValidWatchProgress(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().doramaSlug == existing().doramaSlug &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'doramaTitle', 'posterUrl', 'episodeSlug', 'episodeTitle',
+                           'seasonNumber', 'episodeNumber', 'positionMs', 'durationMs', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(doramaId);
+      }
+    }
+  }
+}

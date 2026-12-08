@@ -1,0 +1,167 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated Lixdora user profile and playback preference.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name shown in profile."
+        },
+        "photoUrl": {
+          "type": "string",
+          "description": "Optional avatar URL."
+        },
+        "preferredAudio": {
+          "type": "string",
+          "enum": ["sub", "lat"],
+          "description": "Preferred audio/subtitle track."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["userId", "displayName", "preferredAudio", "createdAt", "updatedAt"]
+    },
+    "WatchlistItem": {
+      "title": "WatchlistItem",
+      "description": "A dorama or movie saved to the user's Mi Lista.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "slug": {
+          "type": "string",
+          "description": "Doramasflix slug identifier."
+        },
+        "title": {
+          "type": "string",
+          "description": "Display title of the dorama or movie."
+        },
+        "posterUrl": {
+          "type": "string",
+          "description": "Poster image URL."
+        },
+        "contentType": {
+          "type": "string",
+          "enum": ["dorama", "pelicula"],
+          "description": "Series or movie."
+        },
+        "year": {
+          "type": "string",
+          "description": "Release year string."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": ["userId", "slug", "title", "posterUrl", "contentType", "year", "createdAt", "updatedAt"]
+    },
+    "WatchProgress": {
+      "title": "WatchProgress",
+      "description": "Tracks last watched episode and playback timestamp per dorama.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "doramaSlug": {
+          "type": "string",
+          "description": "Dorama slug."
+        },
+        "doramaTitle": {
+          "type": "string",
+          "description": "Dorama title."
+        },
+        "posterUrl": {
+          "type": "string",
+          "description": "Poster or still image URL."
+        },
+        "episodeSlug": {
+          "type": "string",
+          "description": "Episode slug."
+        },
+        "episodeTitle": {
+          "type": "string",
+          "description": "Episode display title."
+        },
+        "seasonNumber": {
+          "type": "integer",
+          "description": "Season number."
+        },
+        "episodeNumber": {
+          "type": "integer",
+          "description": "Episode number."
+        },
+        "positionMs": {
+          "type": "integer",
+          "description": "Last watched position in milliseconds."
+        },
+        "durationMs": {
+          "type": "integer",
+          "description": "Episode duration in milliseconds."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "userId",
+        "doramaSlug",
+        "doramaTitle",
+        "posterUrl",
+        "episodeSlug",
+        "episodeTitle",
+        "seasonNumber",
+        "episodeNumber",
+        "positionMs",
+        "durationMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Authenticated user's profile and audio preference."
+    },
+    "/users/{userId}/watchlist/{doramaId}": {
+      "schema": { "$ref": "#/entities/WatchlistItem" },
+      "description": "User's saved doramas and movies."
+    },
+    "/users/{userId}/history/{doramaId}": {
+      "schema": { "$ref": "#/entities/WatchProgress" },
+      "description": "User's watch history and resume progress."
+    }
+  }
+}

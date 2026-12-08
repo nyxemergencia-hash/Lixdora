@@ -1,0 +1,711 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.Composable
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.example.R
+import com.example.model.DoramaSummary
+import com.example.model.EpisodeItem
+import com.example.model.HomeFeed
+import com.example.model.LocalProgressEntry
+import com.example.model.UiState
+import com.example.ui.theme.DeepVioletContainer
+import com.example.ui.theme.ElectricViolet
+import com.example.ui.theme.NeonVioletGlow
+import com.example.ui.theme.ObsidianBlack
+import com.example.ui.theme.OrchidPink
+import com.example.ui.theme.PlumBorder
+import com.example.ui.theme.PlumSurface
+import com.example.ui.theme.SoftLavender
+import com.example.ui.theme.TextSecondary
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun HomeScreen(
+    homeState: UiState<HomeFeed>,
+    isRefreshing: Boolean,
+    historyState: UiState<List<LocalProgressEntry>>,
+    savedSlugs: Set<String>,
+    onRetry: () -> Unit,
+    onRefresh: () -> Unit,
+    onResumeCheck: () -> Unit,
+    onSearchClick: () -> Unit,
+    onOpenDetail: (slug: String, contentType: String) -> Unit,
+    onPlayEpisode: (
+        doramaSlug: String,
+        doramaTitle: String,
+        posterUrl: String,
+        episodeSlug: String,
+        episodeTitle: String,
+        season: Int,
+        episode: Int
+    ) -> Unit,
+    onToggleWatchlist: (DoramaSummary) -> Unit
+) {
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        onResumeCheck()
+    }
+
+    PullToRefreshBox(
+        isRefreshing = isRefreshing,
+        onRefresh = onRefresh,
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ObsidianBlack)
+    ) {
+        when (homeState) {
+            is UiState.Loading -> {
+                Column(
+                    modifier = Modifier.align(Alignment.Center),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    CircularProgressIndicator(color = ElectricViolet)
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Text(
+                        text = "Cargando doramas Sub Español…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextSecondary
+                    )
+                }
+            }
+
+            is UiState.Error -> {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = homeState.message,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Button(
+                        onClick = onRetry,
+                        colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
+                        modifier = Modifier.testTag("home_retry_button")
+                    ) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(stringResource(R.string.retry))
+                    }
+                }
+            }
+
+            is UiState.Success -> {
+                val feed = homeState.data
+                val history = (historyState as? UiState.Success)?.data.orEmpty()
+
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 28.dp)
+                ) {
+                    if (feed.featured.isNotEmpty()) {
+                        item(key = "hero_carousel") {
+                            HeroCarousel(
+                                items = feed.featured,
+                                savedSlugs = savedSlugs,
+                                onOpenDetail = onOpenDetail,
+                                onToggleWatchlist = onToggleWatchlist
+                            )
+                        }
+                    }
+
+                    if (history.isNotEmpty()) {
+                        item(key = "continue_watching") {
+                            SectionTitle(text = stringResource(R.string.section_continue))
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                items(history, key = { it.doramaSlug }) { entry ->
+                                    ContinueWatchingCard(
+                                        entry = entry,
+                                        onClick = {
+                                            onPlayEpisode(
+                                                entry.doramaSlug,
+                                                entry.doramaTitle,
+                                                entry.posterUrl,
+                                                entry.episodeSlug,
+                                                entry.episodeTitle,
+                                                entry.seasonNumber,
+                                                entry.episodeNumber
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (feed.recentEpisodes.isNotEmpty()) {
+                        item(key = "recent_episodes") {
+                            SectionTitle(text = stringResource(R.string.section_recent_episodes))
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                items(feed.recentEpisodes, key = { it.slug }) { ep ->
+                                    val doramaSlug = ep.slug.replace(Regex("""-\d+x\d+$"""), "")
+                                    EpisodeHighlightCard(
+                                        episode = ep,
+                                        onClick = {
+                                            onPlayEpisode(
+                                                doramaSlug,
+                                                ep.title.substringBeforeLast(" "),
+                                                ep.stillUrl,
+                                                ep.slug,
+                                                ep.title,
+                                                ep.seasonNumber,
+                                                ep.episodeNumber
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (feed.popularDoramas.isNotEmpty()) {
+                        item(key = "popular_doramas") {
+                            SectionTitle(text = stringResource(R.string.section_doramas))
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                items(feed.popularDoramas, key = { it.slug }) { item ->
+                                    PosterCard(
+                                        item = item,
+                                        onClick = { onOpenDetail(item.slug, item.contentType) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (feed.movies.isNotEmpty()) {
+                        item(key = "movies_row") {
+                            SectionTitle(text = stringResource(R.string.section_movies))
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                items(feed.movies, key = { it.slug }) { item ->
+                                    PosterCard(
+                                        item = item,
+                                        onClick = { onOpenDetail(item.slug, item.contentType) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Floating top bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(ObsidianBlack.copy(alpha = 0.86f), Color.Transparent)
+                    )
+                )
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Surface(
+                    modifier = Modifier.size(34.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    color = ElectricViolet
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = "Lixdora",
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    text = "Lixdora",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = Color.White
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Surface(
+                    shape = CircleShape,
+                    color = DeepVioletContainer.copy(alpha = 0.9f),
+                    border = BorderStroke(1.dp, ElectricViolet.copy(alpha = 0.5f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Shield,
+                            contentDescription = null,
+                            tint = SoftLavender,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = stringResource(R.string.ad_free_badge),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SoftLavender
+                        )
+                    }
+                }
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = onRefresh,
+                    modifier = Modifier.testTag("home_refresh_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = "Actualizar estrenos",
+                        tint = SoftLavender
+                    )
+                }
+                IconButton(
+                    onClick = onSearchClick,
+                    modifier = Modifier.testTag("home_search_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = "Buscar doramas",
+                        tint = Color.White
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HeroCarousel(
+    items: List<DoramaSummary>,
+    savedSlugs: Set<String>,
+    onOpenDetail: (String, String) -> Unit,
+    onToggleWatchlist: (DoramaSummary) -> Unit
+) {
+    val pagerState = rememberPagerState(pageCount = { items.size })
+    val context = LocalContext.current
+
+    Column {
+        HorizontalPager(
+            state = pagerState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(410.dp)
+        ) { page ->
+            val item = items[page]
+            val isSaved = savedSlugs.contains(item.slug)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable { onOpenDetail(item.slug, item.contentType) }
+            ) {
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(item.backdropUrl.ifBlank { item.posterUrl })
+                        .crossfade(true)
+                        .build(),
+                    contentDescription = item.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                0.0f to ObsidianBlack.copy(alpha = 0.35f),
+                                0.45f to ObsidianBlack.copy(alpha = 0.25f),
+                                0.78f to ObsidianBlack.copy(alpha = 0.85f),
+                                1.0f to ObsidianBlack
+                            )
+                        )
+                )
+
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(horizontal = 20.dp, vertical = 18.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = ElectricViolet.copy(alpha = 0.28f),
+                        border = BorderStroke(1.dp, NeonVioletGlow.copy(alpha = 0.6f))
+                    ) {
+                        Text(
+                            text = item.badge,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = SoftLavender,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = item.title,
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = Color.White,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Button(
+                            onClick = { onOpenDetail(item.slug, item.contentType) },
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = ElectricViolet,
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier
+                                .height(46.dp)
+                                .testTag("hero_watch_${item.slug}")
+                        ) {
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = null)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.watch_now),
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = { onToggleWatchlist(item) },
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, PlumBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = PlumSurface.copy(alpha = 0.78f),
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier.height(46.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isSaved) Icons.Rounded.Check else Icons.Rounded.Add,
+                                contentDescription = null,
+                                tint = if (isSaved) NeonVioletGlow else Color.White
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (isSaved) stringResource(R.string.in_my_list)
+                                else stringResource(R.string.add_to_list),
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 6.dp),
+            horizontalArrangement = Arrangement.Center
+        ) {
+            repeat(items.size) { idx ->
+                val selected = pagerState.currentPage == idx
+                Box(
+                    modifier = Modifier
+                        .padding(horizontal = 3.dp)
+                        .height(5.dp)
+                        .width(if (selected) 18.dp else 6.dp)
+                        .clip(CircleShape)
+                        .background(if (selected) ElectricViolet else PlumBorder)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionTitle(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.titleLarge,
+        color = Color.White,
+        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 22.dp, bottom = 12.dp)
+    )
+}
+
+@Composable
+private fun ContinueWatchingCard(
+    entry: LocalProgressEntry,
+    onClick: () -> Unit
+) {
+    val context = LocalContext.current
+    val progress = if (entry.durationMs > 0L) {
+        (entry.positionMs.toFloat() / entry.durationMs.toFloat()).coerceIn(0.05f, 1f)
+    } else {
+        0.2f
+    }
+
+    Surface(
+        modifier = Modifier
+            .width(196.dp)
+            .clickable(onClick = onClick)
+            .testTag("continue_${entry.doramaSlug}"),
+        shape = RoundedCornerShape(14.dp),
+        color = PlumSurface,
+        border = BorderStroke(1.dp, PlumBorder)
+    ) {
+        Column {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(110.dp)
+            ) {
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(entry.posterUrl)
+                        .crossfade(true)
+                        .build(),
+                    contentDescription = entry.doramaTitle,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(ObsidianBlack.copy(alpha = 0.72f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = null,
+                        tint = NeonVioletGlow
+                    )
+                }
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(8.dp),
+                    shape = RoundedCornerShape(6.dp),
+                    color = ElectricViolet
+                ) {
+                    Text(
+                        text = "${entry.seasonNumber}x${entry.episodeNumber}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
+            LinearProgressIndicator(
+                progress = { progress },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.dp),
+                color = ElectricViolet,
+                trackColor = DeepVioletContainer
+            )
+            Text(
+                text = entry.doramaTitle,
+                style = MaterialTheme.typography.titleSmall,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun EpisodeHighlightCard(
+    episode: EpisodeItem,
+    onClick: () -> Unit
+) {
+    val context = LocalContext.current
+    Surface(
+        modifier = Modifier
+            .width(184.dp)
+            .clickable(onClick = onClick)
+            .testTag("ep_card_${episode.slug}"),
+        shape = RoundedCornerShape(14.dp),
+        color = PlumSurface,
+        border = BorderStroke(1.dp, PlumBorder)
+    ) {
+        Column {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(104.dp)
+            ) {
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(episode.stillUrl)
+                        .crossfade(true)
+                        .build(),
+                    contentDescription = episode.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, ObsidianBlack.copy(alpha = 0.7f))
+                            )
+                        )
+                )
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(8.dp),
+                    shape = RoundedCornerShape(6.dp),
+                    color = DeepVioletContainer.copy(alpha = 0.92f)
+                ) {
+                    Text(
+                        text = "Ep ${episode.seasonNumber}x${episode.episodeNumber}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = OrchidPink,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                    )
+                }
+            }
+            Text(
+                text = episode.title,
+                style = MaterialTheme.typography.titleSmall,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+            )
+        }
+    }
+}
+
+@Composable
+fun PosterCard(
+    item: DoramaSummary,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    Column(
+        modifier = modifier
+            .width(126.dp)
+            .clickable(onClick = onClick)
+            .testTag("poster_${item.slug}")
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(2f / 3f),
+            shape = RoundedCornerShape(14.dp),
+            color = PlumSurface,
+            border = BorderStroke(1.dp, PlumBorder.copy(alpha = 0.7f))
+        ) {
+            Box {
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(item.posterUrl)
+                        .crossfade(true)
+                        .build(),
+                    contentDescription = item.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+                if (item.year.isNotBlank()) {
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp),
+                        shape = RoundedCornerShape(6.dp),
+                        color = ObsidianBlack.copy(alpha = 0.78f)
+                    ) {
+                        Text(
+                            text = item.year,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SoftLavender,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = item.title,
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+            color = Color.White,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}

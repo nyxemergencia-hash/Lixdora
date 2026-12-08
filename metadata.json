@@ -1,0 +1,6 @@
+{
+  "name": "Lixdora",
+  "description": "Lightweight purple-and-black dorama streaming app with Google Sign-In, guest mode, and an ad-free in-app player.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
