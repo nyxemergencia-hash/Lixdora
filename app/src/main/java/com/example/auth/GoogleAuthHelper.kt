@@ -2,12 +2,15 @@ package com.example.auth
 
 import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.util.Log
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
@@ -23,6 +26,12 @@ import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 
 object GoogleAuthHelper {
+
+    private tailrec fun Context.findActivity(): Activity? = when (this) {
+        is Activity -> this
+        is ContextWrapper -> baseContext.findActivity()
+        else -> null
+    }
 
     fun attemptAutoSignIn(
         context: Context,
@@ -41,6 +50,7 @@ object GoogleAuthHelper {
             onUnauthenticated()
             return
         }
+        val activity = context.findActivity() ?: context
         val googleIdOption = GetGoogleIdOption.Builder()
             .setFilterByAuthorizedAccounts(true)
             .setServerClientId(clientId)
@@ -52,7 +62,7 @@ object GoogleAuthHelper {
 
         scope.launch {
             try {
-                val cred = credentialManager.getCredential(context, request).credential
+                val cred = credentialManager.getCredential(activity, request).credential
                 if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                     val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
                     Firebase.auth.signInWithCredential(
@@ -83,20 +93,32 @@ object GoogleAuthHelper {
             return
         }
 
-        val activity = context as? Activity
+        val activity = context.findActivity()
         if (activity == null) {
-            onAuthError("Contexto de actividad no disponible para iniciar sesión")
+            onAuthError("No se pudo abrir el selector de cuentas de Google en esta pantalla")
             return
         }
 
-        val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
-        val request = GetCredentialRequest.Builder()
-            .addCredentialOption(signInOption)
-            .build()
-
         scope.launch {
             try {
-                val cred = credentialManager.getCredential(activity, request).credential
+                val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
+                val request = GetCredentialRequest.Builder()
+                    .addCredentialOption(signInOption)
+                    .build()
+
+                val cred = try {
+                    credentialManager.getCredential(activity, request).credential
+                } catch (_: NoCredentialException) {
+                    val fallbackOption = GetGoogleIdOption.Builder()
+                        .setFilterByAuthorizedAccounts(false)
+                        .setServerClientId(clientId)
+                        .build()
+                    val fallbackRequest = GetCredentialRequest.Builder()
+                        .addCredentialOption(fallbackOption)
+                        .build()
+                    credentialManager.getCredential(activity, fallbackRequest).credential
+                }
+
                 if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                     val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
                     Firebase.auth.signInWithCredential(
@@ -109,6 +131,15 @@ object GoogleAuthHelper {
             } catch (e: GetCredentialCancellationException) {
                 Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
                 onAuthCancelled()
+            } catch (e: NoCredentialException) {
+                Log.w("Auth", "No Google credentials found on device", e)
+                onAuthError("No hay una cuenta de Google disponible en este dispositivo. Agrega una en Ajustes > Google.")
+            } catch (e: GetCredentialException) {
+                Log.e("Auth", "Credential Manager error: ${e.type}", e)
+                onAuthError(
+                    e.errorMessage?.toString()?.takeIf { it.isNotBlank() }
+                        ?: "No se pudo conectar con Google Sign-In (${e.type})"
+                )
             } catch (e: Exception) {
                 Log.e("Auth", "Google Sign-In failed", e)
                 onAuthError(e.localizedMessage ?: "No se pudo iniciar sesión con Google")

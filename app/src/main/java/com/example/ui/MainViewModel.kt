@@ -1,5 +1,6 @@
 package com.example.ui
 
+import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -14,6 +15,7 @@ import com.example.model.HomeFeed
 import com.example.model.LocalProgressEntry
 import com.example.model.LocalWatchlistEntry
 import com.example.model.UiState
+import com.example.model.UserProfile
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -25,6 +27,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -69,11 +72,41 @@ class MainViewModel(
     private val _statusBanner = MutableStateFlow<String?>(null)
     val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
 
+    private val _isSavingProfile = MutableStateFlow(false)
+    val isSavingProfile: StateFlow<Boolean> = _isSavingProfile.asStateFlow()
+
     val preferredAudio: StateFlow<String> = guestStore.preferredAudio.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
         initialValue = "sub"
     )
+
+    val localAvatarPath: StateFlow<String?> = guestStore.observeLocalAvatar(currentUserId).stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        initialValue = null
+    )
+
+    val userProfile: StateFlow<UserProfile?> =
+        if (syncRepository != null && !currentUserId.isNullOrBlank()) {
+            syncRepository.observeUserProfile(currentUserId)
+                .catch { error ->
+                    if (error is CancellationException) throw error
+                    Log.w(TAG, "Error observing user profile", error)
+                    emit(null)
+                }
+                .stateIn(
+                    scope = viewModelScope,
+                    started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                    initialValue = null
+                )
+        } else {
+            flowOf(null).stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = null
+            )
+        }
 
     val watchlistState: StateFlow<UiState<List<LocalWatchlistEntry>>> =
         if (syncRepository != null && !currentUserId.isNullOrBlank()) {
@@ -182,6 +215,14 @@ class MainViewModel(
             Firebase.auth.currentUser?.let { user ->
                 viewModelScope.launch {
                     syncRepository.ensureUserProfile(user)
+                    val (guestWatchlist, guestHistory) = guestStore.snapshotGuestData()
+                    if (guestWatchlist.isNotEmpty() || guestHistory.isNotEmpty()) {
+                        syncRepository.migrateGuestData(guestWatchlist, guestHistory)
+                            .onSuccess {
+                                guestStore.clearGuestWatchlistAndHistory()
+                                _statusBanner.value = "Tu lista de invitado se vinculó a tu cuenta Google"
+                            }
+                    }
                 }
             }
         }
@@ -434,6 +475,42 @@ class MainViewModel(
                     )
                 )
             }
+        }
+    }
+
+    fun updateProfile(
+        displayName: String,
+        selectedPhotoToken: String?,
+        pickedImageUri: Uri?
+    ) {
+        val uid = currentUserId ?: return
+        val repo = syncRepository ?: return
+        viewModelScope.launch {
+            _isSavingProfile.value = true
+            var targetPhoto = selectedPhotoToken
+            if (pickedImageUri != null) {
+                val saved = guestStore.saveLocalAvatar(uid, pickedImageUri)
+                if (saved.isSuccess) {
+                    targetPhoto = "local:avatar"
+                } else {
+                    _statusBanner.value = "No se pudo guardar la imagen seleccionada"
+                    _isSavingProfile.value = false
+                    return@launch
+                }
+            } else if (selectedPhotoToken != null && selectedPhotoToken != "local:avatar") {
+                guestStore.clearLocalAvatar(uid)
+            }
+
+            repo.updateUserProfile(
+                displayName = displayName,
+                photoUrl = targetPhoto,
+                preferredAudio = preferredAudio.value
+            ).onSuccess {
+                _statusBanner.value = "Perfil actualizado"
+            }.onFailure { err ->
+                _statusBanner.value = err.localizedMessage ?: "Error al guardar el perfil"
+            }
+            _isSavingProfile.value = false
         }
     }
 

@@ -223,6 +223,9 @@ private fun LixdoraMainShell(
     val historyState by viewModel.historyState.collectAsStateWithLifecycle()
     val savedSlugs by viewModel.savedSlugs.collectAsStateWithLifecycle()
     val preferredAudio by viewModel.preferredAudio.collectAsStateWithLifecycle()
+    val userProfile by viewModel.userProfile.collectAsStateWithLifecycle()
+    val localAvatarPath by viewModel.localAvatarPath.collectAsStateWithLifecycle()
+    val isSavingProfile by viewModel.isSavingProfile.collectAsStateWithLifecycle()
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -414,8 +417,12 @@ private fun LixdoraMainShell(
                         composable<ProfileRoute> {
                             ProfileScreen(
                                 currentUser = currentUser,
+                                userProfile = userProfile,
+                                localAvatarPath = localAvatarPath,
+                                isSavingProfile = isSavingProfile,
                                 preferredAudio = preferredAudio,
                                 onPreferredAudioChange = viewModel::setPreferredAudio,
+                                onSaveProfile = viewModel::updateProfile,
                                 onAuthSuccess = { onExitSession() },
                                 onExitSession = onExitSession
                             )

@@ -1,6 +1,9 @@
 package com.example.data.local
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -10,10 +13,15 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.model.DoramaSummary
 import com.example.model.LocalProgressEntry
 import com.example.model.LocalWatchlistEntry
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
 
 private val Context.lixdoraDataStore: DataStore<Preferences> by preferencesDataStore(name = "lixdora_guest_prefs")
 
@@ -25,6 +33,8 @@ class GuestPreferencesStore(private val context: Context) {
         val HISTORY_JSON = stringPreferencesKey("guest_history_json")
         val PREFERRED_AUDIO = stringPreferencesKey("preferred_audio")
     }
+
+    private fun avatarKey(uid: String) = stringPreferencesKey("avatar_path_$uid")
 
     val isGuestMode: Flow<Boolean> = context.lixdoraDataStore.data.map { prefs ->
         prefs[Keys.GUEST_MODE] ?: false
@@ -40,6 +50,73 @@ class GuestPreferencesStore(private val context: Context) {
 
     val guestHistory: Flow<List<LocalProgressEntry>> = context.lixdoraDataStore.data.map { prefs ->
         parseHistory(prefs[Keys.HISTORY_JSON].orEmpty())
+    }
+
+    fun observeLocalAvatar(uid: String?): Flow<String?> = context.lixdoraDataStore.data.map { prefs ->
+        if (uid.isNullOrBlank()) null else prefs[avatarKey(uid)]
+    }
+
+    suspend fun saveLocalAvatar(uid: String, sourceUri: Uri): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val targetFile = File(context.filesDir, "avatar_${uid}_${System.currentTimeMillis()}.jpg")
+            // Clean previous avatar files for this user
+            context.filesDir.listFiles()
+                ?.filter { it.name.startsWith("avatar_${uid}_") }
+                ?.forEach { it.delete() }
+
+            context.contentResolver.openInputStream(sourceUri)?.use { input ->
+                val decoded = BitmapFactory.decodeStream(input)
+                    ?: throw IllegalStateException("No se pudo leer la imagen seleccionada")
+                val maxSide = 320
+                val scale = minOf(
+                    maxSide.toFloat() / decoded.width.coerceAtLeast(1),
+                    maxSide.toFloat() / decoded.height.coerceAtLeast(1),
+                    1.0f
+                )
+                val targetW = (decoded.width * scale).toInt().coerceAtLeast(1)
+                val targetH = (decoded.height * scale).toInt().coerceAtLeast(1)
+                val scaled = if (scale < 1.0f) {
+                    Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+                } else {
+                    decoded
+                }
+                FileOutputStream(targetFile).use { out ->
+                    scaled.compress(Bitmap.CompressFormat.JPEG, 88, out)
+                }
+                if (scaled !== decoded) scaled.recycle()
+                decoded.recycle()
+            } ?: throw IllegalStateException("No se pudo abrir la imagen")
+
+            val path = targetFile.absolutePath
+            context.lixdoraDataStore.edit { prefs ->
+                prefs[avatarKey(uid)] = path
+            }
+            path
+        }
+    }
+
+    suspend fun clearLocalAvatar(uid: String) {
+        withContext(Dispatchers.IO) {
+            context.filesDir.listFiles()
+                ?.filter { it.name.startsWith("avatar_${uid}_") }
+                ?.forEach { it.delete() }
+        }
+        context.lixdoraDataStore.edit { prefs ->
+            prefs.remove(avatarKey(uid))
+        }
+    }
+
+    suspend fun snapshotGuestData(): Pair<List<LocalWatchlistEntry>, List<LocalProgressEntry>> {
+        val prefs = context.lixdoraDataStore.data.first()
+        return parseWatchlist(prefs[Keys.WATCHLIST_JSON].orEmpty()) to
+            parseHistory(prefs[Keys.HISTORY_JSON].orEmpty())
+    }
+
+    suspend fun clearGuestWatchlistAndHistory() {
+        context.lixdoraDataStore.edit { prefs ->
+            prefs.remove(Keys.WATCHLIST_JSON)
+            prefs.remove(Keys.HISTORY_JSON)
+        }
     }
 
     suspend fun setGuestMode(enabled: Boolean) {

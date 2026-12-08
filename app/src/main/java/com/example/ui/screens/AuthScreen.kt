@@ -141,18 +141,17 @@ fun AuthScreen(
 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Surface(
-                    modifier = Modifier.size(46.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    color = ElectricViolet
+                    modifier = Modifier.size(56.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    color = ObsidianBlack,
+                    border = BorderStroke(1.5.dp, ElectricViolet.copy(alpha = 0.75f))
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.PlayArrow,
-                            contentDescription = "Logo Lixdora",
-                            tint = Color.White,
-                            modifier = Modifier.size(30.dp)
-                        )
-                    }
+                    Image(
+                        painter = painterResource(id = R.drawable.img_lixdora_logo_1796708754630),
+                        contentDescription = "Logo Lixdora",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
                 Spacer(modifier = Modifier.width(12.dp))
                 Text(
