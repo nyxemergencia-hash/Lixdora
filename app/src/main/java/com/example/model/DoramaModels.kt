@@ -69,6 +69,12 @@ data class HomeFeed(
     val movies: List<DoramaSummary>
 )
 
+data class CatalogPage(
+    val items: List<DoramaSummary>,
+    val page: Int,
+    val hasNextPage: Boolean
+)
+
 data class LocalWatchlistEntry(
     val slug: String,
     val title: String,

@@ -18,6 +18,7 @@ import com.example.model.UiState
 import com.example.model.UserProfile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -49,6 +50,12 @@ class MainViewModel(
 
     private val _exploreFilter = MutableStateFlow("all")
     val exploreFilter: StateFlow<String> = _exploreFilter.asStateFlow()
+
+    private val _hasMoreExplorePages = MutableStateFlow(false)
+    val hasMoreExplorePages: StateFlow<Boolean> = _hasMoreExplorePages.asStateFlow()
+
+    private val _isLoadingMoreExplore = MutableStateFlow(false)
+    val isLoadingMoreExplore: StateFlow<Boolean> = _isLoadingMoreExplore.asStateFlow()
 
     private val _detailState = MutableStateFlow<UiState<DoramaDetail>>(UiState.Loading)
     val detailState: StateFlow<UiState<DoramaDetail>> = _detailState.asStateFlow()
@@ -123,9 +130,11 @@ class MainViewModel(
     )
 
     private var searchJob: Job? = null
+    private var loadMoreExploreJob: Job? = null
     private var detailJob: Job? = null
     private var playbackJob: Job? = null
     private var lastHomeRefreshMs: Long = 0L
+    private var explorePage: Int = 1
 
     init {
         loadHome(forceSpinner = true)
@@ -178,19 +187,25 @@ class MainViewModel(
     fun updateSearchQuery(query: String) {
         _searchQuery.value = query
         searchJob?.cancel()
+        loadMoreExploreJob?.cancel()
+        _isLoadingMoreExplore.value = false
         if (query.isBlank()) {
             loadExploreCatalog(_exploreFilter.value)
             return
         }
         searchJob = viewModelScope.launch {
+            delay(300L)
             _exploreItems.value = UiState.Loading
-            runCatching { client.searchCatalog(query) }
-                .onSuccess { list ->
-                    val filtered = applyFilter(list, _exploreFilter.value)
+            explorePage = 1
+            runCatching { client.searchCatalogPage(query, page = 1) }
+                .onSuccess { result ->
+                    val filtered = applyFilter(result.items, _exploreFilter.value)
+                    _hasMoreExplorePages.value = result.hasNextPage
                     _exploreItems.value = UiState.Success(filtered)
                 }
                 .onFailure { err ->
                     if (err is CancellationException) throw err
+                    _hasMoreExplorePages.value = false
                     _exploreItems.value = UiState.Error(
                         err.localizedMessage ?: "Error al buscar en el catálogo"
                     )
@@ -201,35 +216,67 @@ class MainViewModel(
     fun setExploreFilter(filter: String) {
         _exploreFilter.value = filter
         val q = _searchQuery.value
-        if (q.isNotBlank()) {
+        if (q.isNotBlank() && !filter.startsWith("genre:")) {
             updateSearchQuery(q)
         } else {
+            if (filter.startsWith("genre:") && q.isNotBlank()) {
+                _searchQuery.value = ""
+            }
             loadExploreCatalog(filter)
         }
     }
 
-    fun loadExploreCatalog(filter: String = _exploreFilter.value) {
+    fun loadExploreCatalog(filter: String = _exploreFilter.value, forceRefresh: Boolean = false) {
         searchJob?.cancel()
+        loadMoreExploreJob?.cancel()
+        _isLoadingMoreExplore.value = false
         searchJob = viewModelScope.launch {
             _exploreItems.value = UiState.Loading
+            explorePage = 1
             runCatching {
-                when (filter) {
-                    "peliculas" -> client.fetchCatalog("peliculas")
-                    "doramas" -> client.fetchCatalog("doramas")
-                    else -> {
-                        val doramas = client.fetchCatalog("doramas")
-                        val movies = client.fetchCatalog("peliculas")
-                        (doramas + movies.take(12)).distinctBy { "${it.contentType}_${it.slug}" }
-                    }
-                }
-            }.onSuccess { list ->
-                _exploreItems.value = UiState.Success(list)
+                client.fetchCatalogPage(filterKey = filter, page = 1, forceRefresh = forceRefresh)
+            }.onSuccess { result ->
+                _hasMoreExplorePages.value = result.hasNextPage
+                _exploreItems.value = UiState.Success(result.items)
             }.onFailure { err ->
                 if (err is CancellationException) throw err
+                _hasMoreExplorePages.value = false
                 _exploreItems.value = UiState.Error(
                     err.localizedMessage ?: "No se pudo cargar el catálogo"
                 )
             }
+        }
+    }
+
+    fun loadNextExplorePage() {
+        val currentState = _exploreItems.value as? UiState.Success ?: return
+        if (_isLoadingMoreExplore.value || !_hasMoreExplorePages.value) return
+
+        val nextPage = explorePage + 1
+        val query = _searchQuery.value
+        val filter = _exploreFilter.value
+
+        loadMoreExploreJob = viewModelScope.launch {
+            _isLoadingMoreExplore.value = true
+            runCatching {
+                if (query.isNotBlank() && !filter.startsWith("genre:")) {
+                    val res = client.searchCatalogPage(query, page = nextPage)
+                    res.copy(items = applyFilter(res.items, filter))
+                } else {
+                    client.fetchCatalogPage(filterKey = filter, page = nextPage, forceRefresh = false)
+                }
+            }.onSuccess { result ->
+                explorePage = nextPage
+                val merged = (currentState.data + result.items)
+                    .distinctBy { "${it.contentType}_${it.slug}" }
+                val addedNew = merged.size > currentState.data.size
+                _hasMoreExplorePages.value = result.hasNextPage && addedNew
+                _exploreItems.value = UiState.Success(merged)
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                _hasMoreExplorePages.value = false
+            }
+            _isLoadingMoreExplore.value = false
         }
     }
 

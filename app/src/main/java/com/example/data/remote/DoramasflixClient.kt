@@ -1,6 +1,7 @@
 package com.example.data.remote
 
 import android.util.Base64
+import com.example.model.CatalogPage
 import com.example.model.DoramaDetail
 import com.example.model.DoramaSummary
 import com.example.model.EpisodeItem
@@ -9,6 +10,8 @@ import com.example.model.HomeFeed
 import com.example.model.SeasonInfo
 import com.example.model.VideoServer
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.CacheControl
 import okhttp3.OkHttpClient
@@ -17,9 +20,12 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLDecoder
 import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 class DoramasflixClient {
+
+    private data class CachedHtml(val body: String, val timestampMs: Long)
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -27,33 +33,73 @@ class DoramasflixClient {
         .followRedirects(true)
         .build()
 
+    private val htmlCache = ConcurrentHashMap<String, CachedHtml>()
+    @Volatile
+    private var discoveredGenreSlugs: Map<String, String> = emptyMap()
+
     companion object {
         private const val BASE_URL = "https://doramasflix.io"
         private const val HOME_SUB_ES_URL = "https://doramasflix.io/?search=sub-espa%C3%B1ol"
+        private const val CACHE_TTL_MS = 180_000L
         private const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+
+        private val CARD_REGEX = Regex(
+            """<a\b([^>]*href="(/(doramas|peliculas)/([^"?#]+))"[^>]*)>(.*?)</a>""",
+            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
+        )
+        private val EPISODE_REGEX = Regex(
+            """<a\b[^>]*href="(/capitulos/([^"?#]+))"[^>]*>(.*?)</a>""",
+            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
+        )
+        private val IMG_REGEX = Regex("""<img[^>]+src="([^"]+)"""", RegexOption.IGNORE_CASE)
+        private val ARIA_REGEX = Regex("""aria-label="([^"]+)"""", RegexOption.IGNORE_CASE)
+        private val TEXT_TAG_REGEX = Regex(""">([^<]+)<""")
+        private val YEAR_REGEX = Regex("""\d{4}""")
+        private val SEASON_EP_SUFFIX_REGEX = Regex("""-(\d+)x(\d+)$""")
+        private val STRIP_EP_SUFFIX_REGEX = Regex("""-\d+x\d+$""")
+        private val RSC_PUSH_REGEX = Regex("""self\.__next_f\.push\(\[1,"(.*?)"\]\)""", RegexOption.DOT_MATCHES_ALL)
+        private val GENRE_HREF_REGEX = Regex("""href="(/generos/([^"?#]+))"[^>]*>([^<]+)<""", RegexOption.IGNORE_CASE)
+        private val NEXT_IMAGE_URL_REGEX = Regex("""[?&]url=([^&]+)""")
     }
 
-    private suspend fun fetchHtml(url: String, referer: String = BASE_URL): String =
-        withContext(Dispatchers.IO) {
-            val request = Request.Builder()
-                .url(url)
-                .cacheControl(CacheControl.FORCE_NETWORK)
-                .header("User-Agent", USER_AGENT)
-                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-                .header("Accept-Language", "es-ES,es;q=0.9,en;q=0.8")
-                .header("Referer", referer)
-                .build()
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    throw IllegalStateException("HTTP ${response.code} al conectar con Doramasflix")
-                }
-                response.body?.string().orEmpty()
+    private suspend fun fetchHtml(
+        url: String,
+        referer: String = BASE_URL,
+        useCache: Boolean = false
+    ): String = withContext(Dispatchers.IO) {
+        if (useCache) {
+            val cached = htmlCache[url]
+            if (cached != null && (System.currentTimeMillis() - cached.timestampMs) < CACHE_TTL_MS) {
+                return@withContext cached.body
             }
         }
+        val request = Request.Builder()
+            .url(url)
+            .apply {
+                if (!useCache) cacheControl(CacheControl.FORCE_NETWORK)
+            }
+            .header("User-Agent", USER_AGENT)
+            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            .header("Accept-Language", "es-ES,es;q=0.9,en;q=0.8")
+            .header("Referer", referer)
+            .build()
+        val body = client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                throw IllegalStateException("HTTP ${response.code} al conectar con Doramasflix")
+            }
+            response.body?.string().orEmpty()
+        }
+        if (useCache && body.isNotBlank()) {
+            if (htmlCache.size > 40) htmlCache.clear()
+            htmlCache[url] = CachedHtml(body, System.currentTimeMillis())
+        }
+        body
+    }
 
     suspend fun fetchHomeFeed(): HomeFeed = withContext(Dispatchers.Default) {
-        val html = fetchHtml(HOME_SUB_ES_URL)
+        val html = fetchHtml(HOME_SUB_ES_URL, useCache = false)
+        discoverGenresFromHtml(html)
         val rscText = extractRscPayload(html)
 
         val featuredFromSlides = parseHeroSlides(rscText)
@@ -79,32 +125,184 @@ class DoramasflixClient {
         )
     }
 
-    suspend fun fetchCatalog(type: String = "doramas", page: Int = 1): List<DoramaSummary> =
-        withContext(Dispatchers.Default) {
-            val path = if (type == "peliculas") "peliculas" else "doramas"
-            val url = if (page <= 1) "$BASE_URL/$path" else "$BASE_URL/$path?page=$page"
-            val html = fetchHtml(url)
-            parseAnchorCards(html)
-                .filter { card ->
-                    if (type == "peliculas") card.contentType == "pelicula"
-                    else card.contentType == "dorama"
-                }
-                .distinctBy { it.slug }
-        }
+    suspend fun fetchCatalogPage(
+        filterKey: String = "all",
+        page: Int = 1,
+        forceRefresh: Boolean = false
+    ): CatalogPage = withContext(Dispatchers.Default) {
+        val useCache = !forceRefresh
+        when {
+            filterKey == "peliculas" -> {
+                val url = if (page <= 1) "$BASE_URL/peliculas" else "$BASE_URL/peliculas?page=$page"
+                val html = fetchHtml(url, useCache = useCache)
+                val items = parseAnchorCards(html)
+                    .filter { it.contentType == "pelicula" }
+                    .distinctBy { it.slug }
+                CatalogPage(
+                    items = items,
+                    page = page,
+                    hasNextPage = hasMorePages(html, page, items.size)
+                )
+            }
 
-    suspend fun searchCatalog(query: String): List<DoramaSummary> =
+            filterKey == "doramas" -> {
+                val url = if (page <= 1) "$BASE_URL/doramas" else "$BASE_URL/doramas?page=$page"
+                val html = fetchHtml(url, useCache = useCache)
+                discoverGenresFromHtml(html)
+                val items = parseAnchorCards(html)
+                    .filter { it.contentType == "dorama" }
+                    .distinctBy { it.slug }
+                CatalogPage(
+                    items = items,
+                    page = page,
+                    hasNextPage = hasMorePages(html, page, items.size)
+                )
+            }
+
+            filterKey.startsWith("genre:") -> {
+                val requestedSlug = filterKey.removePrefix("genre:").trim()
+                fetchGenreCatalogPage(requestedSlug, page, useCache)
+            }
+
+            else -> coroutineScope {
+                val doramasDef = async {
+                    val url = if (page <= 1) "$BASE_URL/doramas" else "$BASE_URL/doramas?page=$page"
+                    runCatching { fetchHtml(url, useCache = useCache) }.getOrNull().orEmpty()
+                }
+                val moviesDef = async {
+                    val url = if (page <= 1) "$BASE_URL/peliculas" else "$BASE_URL/peliculas?page=$page"
+                    runCatching { fetchHtml(url, useCache = useCache) }.getOrNull().orEmpty()
+                }
+                val doramasHtml = doramasDef.await()
+                val moviesHtml = moviesDef.await()
+                if (doramasHtml.isBlank() && moviesHtml.isBlank()) {
+                    throw IllegalStateException("No se pudo cargar el catálogo de Doramasflix")
+                }
+                discoverGenresFromHtml(doramasHtml)
+                val doramaItems = parseAnchorCards(doramasHtml).filter { it.contentType == "dorama" }
+                val movieItems = parseAnchorCards(moviesHtml).filter { it.contentType == "pelicula" }
+                val combined = interleaveLists(doramaItems, movieItems)
+                    .distinctBy { "${it.contentType}_${it.slug}" }
+                val hasNext = hasMorePages(doramasHtml, page, doramaItems.size) ||
+                    hasMorePages(moviesHtml, page, movieItems.size)
+                CatalogPage(
+                    items = combined,
+                    page = page,
+                    hasNextPage = hasNext
+                )
+            }
+        }
+    }
+
+    private suspend fun fetchGenreCatalogPage(
+        requestedSlug: String,
+        page: Int,
+        useCache: Boolean
+    ): CatalogPage {
+        val candidateSlugs = resolveGenreCandidateSlugs(requestedSlug)
+        for (slug in candidateSlugs) {
+            val url = if (page <= 1) "$BASE_URL/generos/$slug" else "$BASE_URL/generos/$slug?page=$page"
+            val html = runCatching { fetchHtml(url, useCache = useCache) }.getOrNull().orEmpty()
+            if (html.isNotBlank()) {
+                val cards = parseAnchorCards(html).distinctBy { "${it.contentType}_${it.slug}" }
+                if (cards.isNotEmpty() || page > 1) {
+                    return CatalogPage(
+                        items = cards,
+                        page = page,
+                        hasNextPage = hasMorePages(html, page, cards.size)
+                    )
+                }
+            }
+        }
+        // Fallback to live search for the genre label if /generos/ path differs
+        val fallbackTerm = requestedSlug.replace("-", " ")
+        return searchCatalogPage(fallbackTerm, page)
+    }
+
+    private suspend fun resolveGenreCandidateSlugs(requestedSlug: String): List<String> {
+        if (discoveredGenreSlugs.isEmpty()) {
+            runCatching {
+                val html = fetchHtml("$BASE_URL/doramas", useCache = true)
+                discoverGenresFromHtml(html)
+            }
+        }
+        val candidates = linkedSetOf(requestedSlug)
+        val keywords = when (requestedSlug) {
+            "accion" -> listOf("accion", "action")
+            "romance" -> listOf("romance", "romantic", "comedia-romantica")
+            "comedia" -> listOf("comedia", "comedy")
+            "drama" -> listOf("drama", "melodrama")
+            "fantasia" -> listOf("fantasia", "fantasy", "sci-fi-fantasy")
+            "suspenso" -> listOf("suspenso", "thriller")
+            "misterio" -> listOf("misterio", "mystery")
+            "historico" -> listOf("historico", "epoca", "history")
+            "escolar" -> listOf("escolar", "juvenil", "school")
+            "ciencia-ficcion" -> listOf("ciencia-ficcion", "sci-fi", "fantasia")
+            else -> listOf(requestedSlug)
+        }
+        discoveredGenreSlugs.forEach { (labelLower, slug) ->
+            if (keywords.any { kw -> labelLower.contains(kw) || slug.contains(kw) }) {
+                candidates.add(slug)
+            }
+        }
+        return candidates.toList()
+    }
+
+    private fun discoverGenresFromHtml(html: String) {
+        if (html.isBlank()) return
+        val found = mutableMapOf<String, String>()
+        for (m in GENRE_HREF_REGEX.findAll(html)) {
+            val slug = m.groupValues[2].trim().lowercase()
+            val label = decodeHtmlEntities(m.groupValues[3].trim()).lowercase()
+            if (slug.isNotBlank() && label.isNotBlank()) {
+                found[label] = slug
+            }
+        }
+        if (found.isNotEmpty()) {
+            discoveredGenreSlugs = discoveredGenreSlugs + found
+        }
+    }
+
+    private fun hasMorePages(html: String, currentPage: Int, itemCount: Int): Boolean {
+        if (html.isBlank()) return false
+        val nextPage = currentPage + 1
+        return html.contains("page=$nextPage") ||
+            html.contains("page%3D$nextPage") ||
+            itemCount >= 16
+    }
+
+    private fun interleaveLists(first: List<DoramaSummary>, second: List<DoramaSummary>): List<DoramaSummary> {
+        val result = ArrayList<DoramaSummary>(first.size + second.size)
+        val max = maxOf(first.size, second.size)
+        for (i in 0 until max) {
+            if (i < first.size) result.add(first[i])
+            if (i < second.size && i % 2 == 0) result.add(second[i])
+        }
+        for (i in second.indices) {
+            if (i % 2 != 0) result.add(second[i])
+        }
+        return result
+    }
+
+    suspend fun searchCatalogPage(query: String, page: Int = 1): CatalogPage =
         withContext(Dispatchers.Default) {
             val trimmed = query.trim()
-            if (trimmed.isBlank()) return@withContext emptyList()
+            if (trimmed.isBlank()) return@withContext CatalogPage(emptyList(), page, false)
             val encoded = URLEncoder.encode(trimmed, "UTF-8")
-            val html = fetchHtml("$BASE_URL/buscar?q=$encoded")
-            parseAnchorCards(html).distinctBy { "${it.contentType}_${it.slug}" }
+            val url = if (page <= 1) "$BASE_URL/buscar?q=$encoded" else "$BASE_URL/buscar?q=$encoded&page=$page"
+            val html = fetchHtml(url, useCache = true)
+            val items = parseAnchorCards(html).distinctBy { "${it.contentType}_${it.slug}" }
+            CatalogPage(
+                items = items,
+                page = page,
+                hasNextPage = hasMorePages(html, page, items.size)
+            )
         }
 
     suspend fun fetchDoramaDetail(slug: String, contentType: String = "dorama"): DoramaDetail =
         withContext(Dispatchers.Default) {
             val section = if (contentType == "pelicula") "peliculas" else "doramas"
-            val html = fetchHtml("$BASE_URL/$section/$slug")
+            val html = fetchHtml("$BASE_URL/$section/$slug", useCache = true)
             val rsc = extractRscPayload(html)
 
             val title = extractDetailTitle(html, rsc, slug)
@@ -214,23 +412,18 @@ class DoramasflixClient {
         doramaTitle: String,
         fallbackStill: String
     ): List<EpisodeItem> {
-        val epRegex = Regex(
-            """<a\b[^>]*href="(/capitulos/([^"?#]+))"[^>]*>(.*?)</a>""",
-            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
-        )
-        val imgRegex = Regex("""<img[^>]+src="([^"]+)"""", RegexOption.IGNORE_CASE)
         val cleanTitle = doramaTitle.ifBlank {
             doramaSlug.split("-").joinToString(" ") { p -> p.replaceFirstChar { it.uppercase() } }
         }
 
-        return epRegex.findAll(html).mapNotNull { match ->
+        return EPISODE_REGEX.findAll(html).mapNotNull { match ->
             val href = match.groupValues[1]
             val slug = match.groupValues[2].trim()
             if (doramaSlug.isNotBlank() && !slug.startsWith("$doramaSlug-")) return@mapNotNull null
             val body = match.groupValues[3]
-            val rawImg = imgRegex.find(body)?.groupValues?.get(1).orEmpty()
+            val rawImg = IMG_REGEX.find(body)?.groupValues?.get(1).orEmpty()
             val stillUrl = unwrapNextImageUrl(rawImg).ifBlank { fallbackStill }
-            val parsedNums = Regex("""-(\d+)x(\d+)$""").find(slug) ?: return@mapNotNull null
+            val parsedNums = SEASON_EP_SUFFIX_REGEX.find(slug) ?: return@mapNotNull null
             val seasonNum = parsedNums.groupValues[1].toIntOrNull() ?: 1
             val epNum = parsedNums.groupValues[2].toIntOrNull() ?: 1
 
@@ -247,9 +440,8 @@ class DoramasflixClient {
     }
 
     private fun extractRscPayload(html: String): String {
-        val pushRegex = Regex("""self\.__next_f\.push\(\[1,"(.*?)"\]\)""", RegexOption.DOT_MATCHES_ALL)
         val raw = buildString {
-            pushRegex.findAll(html).forEach { match ->
+            RSC_PUSH_REGEX.findAll(html).forEach { match ->
                 append(match.groupValues[1])
                 append('\n')
             }
@@ -300,16 +492,8 @@ class DoramasflixClient {
     }
 
     private fun parseAnchorCards(html: String): List<DoramaSummary> {
-        val cardRegex = Regex(
-            """<a\b([^>]*href="(/(doramas|peliculas)/([^"?#]+))"[^>]*)>(.*?)</a>""",
-            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
-        )
-        val imgRegex = Regex("""<img[^>]+src="([^"]+)"""", RegexOption.IGNORE_CASE)
-        val ariaRegex = Regex("""aria-label="([^"]+)"""", RegexOption.IGNORE_CASE)
-        val textTagRegex = Regex(""">([^<]+)<""")
-
         val results = mutableListOf<DoramaSummary>()
-        for (match in cardRegex.findAll(html)) {
+        for (match in CARD_REGEX.findAll(html)) {
             val attrs = match.groupValues[1]
             val href = match.groupValues[2]
             val section = match.groupValues[3]
@@ -318,18 +502,18 @@ class DoramasflixClient {
 
             if (slug.isBlank() || slug.contains("/")) continue
 
-            val rawImg = imgRegex.find(body)?.groupValues?.get(1).orEmpty()
+            val rawImg = IMG_REGEX.find(body)?.groupValues?.get(1).orEmpty()
             val posterUrl = unwrapNextImageUrl(rawImg)
-            val ariaLabel = ariaRegex.find(attrs)?.groupValues?.get(1).orEmpty()
+            val ariaLabel = ARIA_REGEX.find(attrs)?.groupValues?.get(1).orEmpty()
                 .removePrefix("Ver ")
                 .trim()
 
-            val texts = textTagRegex.findAll(body)
+            val texts = TEXT_TAG_REGEX.findAll(body)
                 .map { decodeHtmlEntities(it.groupValues[1].trim()) }
                 .filter { it.isNotBlank() }
                 .toList()
 
-            val year = texts.firstOrNull { it.matches(Regex("""\d{4}""")) }.orEmpty()
+            val year = texts.firstOrNull { it.matches(YEAR_REGEX) }.orEmpty()
             val badge = texts.firstOrNull {
                 it.equals("En emisión", true) ||
                     it.equals("Finalizado", true) ||
@@ -341,7 +525,7 @@ class DoramasflixClient {
                     !text.equals("Película", true) &&
                     !text.equals("En emisión", true) &&
                     !text.equals("Finalizado", true) &&
-                    !text.matches(Regex("""\d{4}"""))
+                    !text.matches(YEAR_REGEX)
             }
 
             val title = decodeHtmlEntities(
@@ -376,23 +560,17 @@ class DoramasflixClient {
     }
 
     private fun parseRecentEpisodes(html: String): List<EpisodeItem> {
-        val epRegex = Regex(
-            """<a\b[^>]*href="(/capitulos/([^"?#]+))"[^>]*>(.*?)</a>""",
-            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
-        )
-        val imgRegex = Regex("""<img[^>]+src="([^"]+)"""", RegexOption.IGNORE_CASE)
-
-        return epRegex.findAll(html).mapNotNull { match ->
+        return EPISODE_REGEX.findAll(html).mapNotNull { match ->
             val href = match.groupValues[1]
             val slug = match.groupValues[2].trim()
             val body = match.groupValues[3]
-            val rawImg = imgRegex.find(body)?.groupValues?.get(1).orEmpty()
+            val rawImg = IMG_REGEX.find(body)?.groupValues?.get(1).orEmpty()
             val stillUrl = unwrapNextImageUrl(rawImg)
-            val parsedNums = Regex("""-(\d+)x(\d+)$""").find(slug)
+            val parsedNums = SEASON_EP_SUFFIX_REGEX.find(slug)
             val seasonNum = parsedNums?.groupValues?.get(1)?.toIntOrNull() ?: 1
             val epNum = parsedNums?.groupValues?.get(2)?.toIntOrNull() ?: 1
             val baseName = slug
-                .replace(Regex("""-\d+x\d+$"""), "")
+                .replace(STRIP_EP_SUFFIX_REGEX, "")
                 .split("-")
                 .joinToString(" ") { part ->
                     part.replaceFirstChar { ch -> ch.uppercase() }

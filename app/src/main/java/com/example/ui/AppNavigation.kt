@@ -211,6 +211,8 @@ private fun LixdoraMainShell(
     val exploreItems by viewModel.exploreItems.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val exploreFilter by viewModel.exploreFilter.collectAsStateWithLifecycle()
+    val hasMoreExplorePages by viewModel.hasMoreExplorePages.collectAsStateWithLifecycle()
+    val isLoadingMoreExplore by viewModel.isLoadingMoreExplore.collectAsStateWithLifecycle()
     val detailState by viewModel.detailState.collectAsStateWithLifecycle()
     val selectedSeason by viewModel.selectedSeason.collectAsStateWithLifecycle()
     val seasonEpisodes by viewModel.seasonEpisodes.collectAsStateWithLifecycle()
@@ -389,9 +391,12 @@ private fun LixdoraMainShell(
                                 query = searchQuery,
                                 activeFilter = exploreFilter,
                                 itemsState = exploreItems,
+                                hasMorePages = hasMoreExplorePages,
+                                isLoadingMore = isLoadingMoreExplore,
                                 onQueryChange = viewModel::updateSearchQuery,
                                 onFilterChange = viewModel::setExploreFilter,
-                                onRetry = { viewModel.loadExploreCatalog() },
+                                onLoadMore = viewModel::loadNextExplorePage,
+                                onRetry = { viewModel.loadExploreCatalog(forceRefresh = true) },
                                 onOpenDetail = { slug, type ->
                                     navController.navigate(DetailRoute(slug, type))
                                 }

@@ -542,6 +542,7 @@ private fun ContinueWatchingCard(
                 AsyncImage(
                     model = ImageRequest.Builder(context)
                         .data(entry.posterUrl)
+                        .size(400, 225)
                         .crossfade(true)
                         .build(),
                     contentDescription = entry.doramaTitle,
@@ -621,6 +622,7 @@ private fun EpisodeHighlightCard(
                 AsyncImage(
                     model = ImageRequest.Builder(context)
                         .data(episode.stillUrl)
+                        .size(400, 225)
                         .crossfade(true)
                         .build(),
                     contentDescription = episode.title,
@@ -688,6 +690,7 @@ fun PosterCard(
                 AsyncImage(
                     model = ImageRequest.Builder(context)
                         .data(item.posterUrl)
+                        .size(300, 450)
                         .crossfade(true)
                         .build(),
                     contentDescription = item.title,

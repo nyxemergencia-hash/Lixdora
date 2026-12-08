@@ -12,10 +12,17 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Clear
@@ -30,13 +37,20 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -47,10 +61,27 @@ import com.example.model.UiState
 import com.example.ui.theme.DeepVioletContainer
 import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.ObsidianBlack
+import com.example.ui.theme.OrchidPink
 import com.example.ui.theme.PlumBorder
 import com.example.ui.theme.PlumSurface
 import com.example.ui.theme.SoftLavender
 import com.example.ui.theme.TextSecondary
+
+private val EXPLORE_FILTERS = listOf(
+    "all" to "Todo",
+    "doramas" to "Doramas",
+    "peliculas" to "Películas",
+    "genre:accion" to "Acción",
+    "genre:romance" to "Romance",
+    "genre:comedia" to "Comedia",
+    "genre:drama" to "Drama",
+    "genre:fantasia" to "Fantasía",
+    "genre:suspenso" to "Suspenso",
+    "genre:misterio" to "Misterio",
+    "genre:historico" to "Histórico",
+    "genre:escolar" to "Escolar",
+    "genre:ciencia-ficcion" to "Sci-Fi"
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -58,8 +89,11 @@ fun ExploreScreen(
     query: String,
     activeFilter: String,
     itemsState: UiState<List<DoramaSummary>>,
+    hasMorePages: Boolean,
+    isLoadingMore: Boolean,
     onQueryChange: (String) -> Unit,
     onFilterChange: (String) -> Unit,
+    onLoadMore: () -> Unit,
     onRetry: () -> Unit,
     onOpenDetail: (slug: String, contentType: String) -> Unit
 ) {
@@ -71,11 +105,21 @@ fun ExploreScreen(
             .padding(horizontal = 16.dp)
     ) {
         Spacer(modifier = Modifier.height(10.dp))
-        Text(
-            text = "Explorar catálogo",
-            style = MaterialTheme.typography.headlineMedium,
-            color = Color.White
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .width(4.dp)
+                    .height(24.dp)
+                    .clip(CircleShape)
+                    .background(Brush.verticalGradient(listOf(OrchidPink, ElectricViolet)))
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Text(
+                text = "Explorar catálogo",
+                style = MaterialTheme.typography.headlineMedium,
+                color = Color.White
+            )
+        }
         Spacer(modifier = Modifier.height(12.dp))
 
         OutlinedTextField(
@@ -122,13 +166,11 @@ fun ExploreScreen(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val filters = listOf(
-                "all" to "Todo",
-                "doramas" to "Doramas",
-                "peliculas" to "Películas"
-            )
-            filters.forEach { (key, label) ->
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(end = 8.dp)
+        ) {
+            items(EXPLORE_FILTERS, key = { it.first }) { (key, label) ->
                 val selected = activeFilter == key
                 FilterChip(
                     selected = selected,
@@ -186,24 +228,91 @@ fun ExploreScreen(
                     val items = itemsState.data
                     if (items.isEmpty()) {
                         Text(
-                            text = "No encontramos resultados para \"$query\".",
+                            text = if (query.isNotBlank()) {
+                                "No encontramos resultados para \"$query\"."
+                            } else {
+                                "No hay títulos disponibles en esta categoría por ahora."
+                            },
                             style = MaterialTheme.typography.bodyLarge,
                             color = TextSecondary,
                             modifier = Modifier.align(Alignment.Center)
                         )
                     } else {
+                        val gridState = rememberLazyGridState()
+                        val shouldLoadMore by remember(items.size, hasMorePages, isLoadingMore) {
+                            derivedStateOf {
+                                if (!hasMorePages || isLoadingMore) false
+                                else {
+                                    val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                                    lastVisible >= (items.size - 6).coerceAtLeast(0)
+                                }
+                            }
+                        }
+
+                        LaunchedEffect(shouldLoadMore) {
+                            if (shouldLoadMore) {
+                                onLoadMore()
+                            }
+                        }
+
                         LazyVerticalGrid(
+                            state = gridState,
                             columns = GridCells.Adaptive(minSize = 108.dp),
-                            contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp),
+                            contentPadding = PaddingValues(top = 6.dp, bottom = 28.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            items(items, key = { "${it.contentType}_${it.slug}" }) { item ->
+                            items(
+                                items = items,
+                                key = { "${it.contentType}_${it.slug}" },
+                                contentType = { "poster" }
+                            ) { item ->
                                 PosterCard(
                                     item = item,
                                     onClick = { onOpenDetail(item.slug, item.contentType) },
                                     modifier = Modifier.fillMaxWidth()
                                 )
+                            }
+
+                            if (isLoadingMore) {
+                                item(
+                                    key = "explore_loading_more",
+                                    span = { GridItemSpan(maxLineSpan) }
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 16.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        CircularProgressIndicator(
+                                            color = ElectricViolet,
+                                            modifier = Modifier.size(28.dp),
+                                            strokeWidth = 2.5.dp
+                                        )
+                                    }
+                                }
+                            } else if (hasMorePages) {
+                                item(
+                                    key = "explore_load_more_btn",
+                                    span = { GridItemSpan(maxLineSpan) }
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 10.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = onLoadMore,
+                                            shape = RoundedCornerShape(14.dp),
+                                            border = BorderStroke(1.dp, ElectricViolet.copy(alpha = 0.7f)),
+                                            modifier = Modifier.testTag("explore_load_more_button")
+                                        ) {
+                                            Text("Cargar más doramas", color = SoftLavender)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
