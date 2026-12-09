@@ -41,6 +41,12 @@ class MainViewModel(
     private val _isRefreshingHome = MutableStateFlow(false)
     val isRefreshingHome: StateFlow<Boolean> = _isRefreshingHome.asStateFlow()
 
+    private val _isLoadingMoreHome = MutableStateFlow(false)
+    val isLoadingMoreHome: StateFlow<Boolean> = _isLoadingMoreHome.asStateFlow()
+
+    private val _hasMoreHomeDoramas = MutableStateFlow(true)
+    val hasMoreHomeDoramas: StateFlow<Boolean> = _hasMoreHomeDoramas.asStateFlow()
+
     private val _exploreItems = MutableStateFlow<UiState<List<DoramaSummary>>>(UiState.Loading)
     val exploreItems: StateFlow<UiState<List<DoramaSummary>>> = _exploreItems.asStateFlow()
 
@@ -134,11 +140,13 @@ class MainViewModel(
     )
 
     private var homeJob: Job? = null
+    private var loadMoreHomeJob: Job? = null
     private var searchJob: Job? = null
     private var loadMoreExploreJob: Job? = null
     private var detailJob: Job? = null
     private var playbackJob: Job? = null
     private var lastHomeRefreshMs: Long = 0L
+    private var homeDoramasPage: Int = 3
     private var explorePage: Int = 1
 
     init {
@@ -148,6 +156,8 @@ class MainViewModel(
 
     fun loadHome(forceSpinner: Boolean = false) {
         homeJob?.cancel()
+        loadMoreHomeJob?.cancel()
+        _isLoadingMoreHome.value = false
         homeJob = viewModelScope.launch {
             if (forceSpinner || _homeState.value !is UiState.Success) {
                 _homeState.value = UiState.Loading
@@ -157,6 +167,8 @@ class MainViewModel(
             runCatching { client.fetchHomeFeed() }
                 .onSuccess { feed ->
                     lastHomeRefreshMs = System.currentTimeMillis()
+                    homeDoramasPage = 3
+                    _hasMoreHomeDoramas.value = feed.popularDoramas.size >= 40
                     _homeState.value = UiState.Success(feed)
                 }
                 .onFailure { err ->
@@ -171,6 +183,32 @@ class MainViewModel(
                     }
                 }
             _isRefreshingHome.value = false
+        }
+    }
+
+    fun loadMoreHomeDoramas() {
+        val currentFeed = (_homeState.value as? UiState.Success)?.data ?: return
+        if (_isLoadingMoreHome.value || !_hasMoreHomeDoramas.value) return
+
+        val nextPage = homeDoramasPage + 1
+        loadMoreHomeJob = viewModelScope.launch {
+            _isLoadingMoreHome.value = true
+            runCatching { client.fetchMoreHomeDoramas(nextPage) }
+                .onSuccess { pageResult ->
+                    homeDoramasPage = nextPage
+                    val mergedDoramas = (currentFeed.popularDoramas + pageResult.items)
+                        .distinctBy { it.slug }
+                    val addedNew = mergedDoramas.size > currentFeed.popularDoramas.size
+                    _hasMoreHomeDoramas.value = pageResult.hasNextPage && addedNew
+                    _homeState.value = UiState.Success(
+                        currentFeed.copy(popularDoramas = mergedDoramas)
+                    )
+                }
+                .onFailure { err ->
+                    if (err is CancellationException) throw err
+                    _hasMoreHomeDoramas.value = false
+                }
+            _isLoadingMoreHome.value = false
         }
     }
 
@@ -213,10 +251,11 @@ class MainViewModel(
     fun setExploreFilter(filter: String) {
         _exploreFilter.value = filter
         val q = _searchQuery.value
-        if (q.isNotBlank() && !filter.startsWith("genre:")) {
+        val serverFilter = isServerCategoryFilter(filter)
+        if (q.isNotBlank() && !serverFilter) {
             updateSearchQuery(q)
         } else {
-            if (filter.startsWith("genre:") && q.isNotBlank()) {
+            if (serverFilter && q.isNotBlank()) {
                 _searchQuery.value = ""
             }
             loadExploreCatalog(filter)
@@ -257,7 +296,7 @@ class MainViewModel(
         loadMoreExploreJob = viewModelScope.launch {
             _isLoadingMoreExplore.value = true
             runCatching {
-                if (query.isNotBlank() && !filter.startsWith("genre:")) {
+                if (query.isNotBlank() && !isServerCategoryFilter(filter)) {
                     val res = client.searchCatalogPage(query, page = nextPage)
                     res.copy(items = applyFilter(res.items, filter))
                 } else {
@@ -276,6 +315,12 @@ class MainViewModel(
             }
             _isLoadingMoreExplore.value = false
         }
+    }
+
+    private fun isServerCategoryFilter(filter: String): Boolean {
+        return filter.startsWith("genre:") ||
+            filter.startsWith("label:") ||
+            filter.startsWith("theme:")
     }
 
     private fun applyFilter(list: List<DoramaSummary>, filter: String): List<DoramaSummary> {

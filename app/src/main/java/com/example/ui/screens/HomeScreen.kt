@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -40,6 +41,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -50,6 +53,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -88,17 +94,36 @@ import com.example.ui.theme.TextSecondary
 
 private val STRIP_EP_SUFFIX_REGEX = Regex("""-\d+x\d+$""")
 
+private val HOME_THEMES = listOf(
+    "theme:medicos" to "Médicos",
+    "theme:mafia" to "Mafia y Crimen",
+    "theme:legal" to "Abogados",
+    "label:venganza" to "Venganza",
+    "label:policial" to "Policial",
+    "genre:accion" to "Acción",
+    "genre:romance" to "Romance",
+    "genre:fantasia" to "Fantasía",
+    "theme:historico" to "Histórico",
+    "label:escolar" to "Escolar",
+    "theme:suspenso" to "Suspenso",
+    "all" to "Todos"
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     homeState: UiState<HomeFeed>,
     isRefreshing: Boolean,
+    isLoadingMoreDoramas: Boolean,
+    hasMoreHomeDoramas: Boolean,
     historyState: UiState<List<LocalProgressEntry>>,
     savedSlugs: Set<String>,
     onRetry: () -> Unit,
     onRefresh: () -> Unit,
+    onLoadMoreDoramas: () -> Unit,
     onResumeCheck: () -> Unit,
     onSearchClick: () -> Unit,
+    onOpenCategory: (String) -> Unit,
     onOpenDetail: (slug: String, contentType: String) -> Unit,
     onPlayEpisode: (
         doramaSlug: String,
@@ -175,6 +200,12 @@ fun HomeScreen(
                 val uniqueRecentEpisodes = remember(feed.recentEpisodes) {
                     feed.recentEpisodes.distinctBy { it.slug }
                 }
+                val uniqueMedical = remember(feed.medicalDoramas) {
+                    feed.medicalDoramas.distinctBy { it.slug }
+                }
+                val uniqueMafiaCrime = remember(feed.mafiaCrimeDoramas) {
+                    feed.mafiaCrimeDoramas.distinctBy { it.slug }
+                }
                 val uniqueDoramas = remember(feed.popularDoramas) {
                     feed.popularDoramas.distinctBy { it.slug }
                 }
@@ -185,7 +216,31 @@ fun HomeScreen(
                     uniqueDoramas.chunked(3)
                 }
 
+                val listState = rememberLazyListState()
+                val shouldLoadMoreHome by remember(
+                    doramaGridRows.size,
+                    hasMoreHomeDoramas,
+                    isLoadingMoreDoramas
+                ) {
+                    derivedStateOf {
+                        if (!hasMoreHomeDoramas || isLoadingMoreDoramas || doramaGridRows.isEmpty()) {
+                            false
+                        } else {
+                            val totalItems = listState.layoutInfo.totalItemsCount
+                            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                            totalItems > 0 && lastVisible >= (totalItems - 4).coerceAtLeast(0)
+                        }
+                    }
+                }
+
+                LaunchedEffect(shouldLoadMoreHome) {
+                    if (shouldLoadMoreHome) {
+                        onLoadMoreDoramas()
+                    }
+                }
+
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = 28.dp)
                 ) {
@@ -289,6 +344,85 @@ fun HomeScreen(
                         }
                     }
 
+                    item(key = "home_categories_bar", contentType = "categories_row") {
+                        SectionTitle(
+                            text = "Categorías del catálogo",
+                            actionLabel = "Explorar",
+                            onActionClick = onSearchClick
+                        )
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(
+                                items = HOME_THEMES,
+                                key = { "home_cat_${it.first}" }
+                            ) { (filterKey, label) ->
+                                FilterChip(
+                                    selected = false,
+                                    onClick = { onOpenCategory(filterKey) },
+                                    label = { Text(label) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        containerColor = PlumSurface,
+                                        labelColor = SoftLavender
+                                    ),
+                                    border = BorderStroke(1.dp, PlumBorder),
+                                    modifier = Modifier.testTag("home_category_$filterKey")
+                                )
+                            }
+                        }
+                    }
+
+                    if (uniqueMedical.isNotEmpty()) {
+                        item(key = "medical_doramas", contentType = "doramas_row") {
+                            SectionTitle(
+                                text = "Series de médicos",
+                                actionLabel = "Ver más",
+                                onActionClick = { onOpenCategory("theme:medicos") }
+                            )
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                items(
+                                    items = uniqueMedical,
+                                    key = { "med_${it.slug}" },
+                                    contentType = { "poster_card" }
+                                ) { item ->
+                                    PosterCard(
+                                        item = item,
+                                        onClick = { onOpenDetail(item.slug, item.contentType) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (uniqueMafiaCrime.isNotEmpty()) {
+                        item(key = "mafia_crime_doramas", contentType = "doramas_row") {
+                            SectionTitle(
+                                text = "Mafia y crimen",
+                                actionLabel = "Ver más",
+                                onActionClick = { onOpenCategory("theme:mafia") }
+                            )
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                items(
+                                    items = uniqueMafiaCrime,
+                                    key = { "mafia_${it.slug}" },
+                                    contentType = { "poster_card" }
+                                ) { item ->
+                                    PosterCard(
+                                        item = item,
+                                        onClick = { onOpenDetail(item.slug, item.contentType) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     if (uniqueDoramas.isNotEmpty()) {
                         item(key = "popular_doramas", contentType = "doramas_row") {
                             SectionTitle(
@@ -338,7 +472,7 @@ fun HomeScreen(
                     if (doramaGridRows.isNotEmpty()) {
                         item(key = "all_doramas_header", contentType = "section_header") {
                             SectionTitle(
-                                text = "Todos los doramas (${uniqueDoramas.size})",
+                                text = "Todos los doramas",
                                 actionLabel = "Ver más",
                                 onActionClick = onSearchClick
                             )
@@ -371,12 +505,33 @@ fun HomeScreen(
                         }
 
                         item(key = "home_explore_footer", contentType = "footer_cta") {
-                            Box(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                                contentAlignment = Alignment.Center
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
+                                if (isLoadingMoreDoramas) {
+                                    CircularProgressIndicator(
+                                        color = ElectricViolet,
+                                        modifier = Modifier.size(28.dp),
+                                        strokeWidth = 2.5.dp
+                                    )
+                                } else if (hasMoreHomeDoramas) {
+                                    Button(
+                                        onClick = onLoadMoreDoramas,
+                                        shape = RoundedCornerShape(14.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = ElectricViolet,
+                                            contentColor = Color.White
+                                        ),
+                                        modifier = Modifier.testTag("home_load_more_doramas_button")
+                                    ) {
+                                        Text("Cargar más doramas")
+                                    }
+                                }
+
                                 OutlinedButton(
                                     onClick = onSearchClick,
                                     shape = RoundedCornerShape(14.dp),

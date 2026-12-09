@@ -71,16 +71,23 @@ private val EXPLORE_FILTERS = listOf(
     "all" to "Todo",
     "doramas" to "Doramas",
     "peliculas" to "Películas",
+    "theme:medicos" to "Médicos",
+    "theme:mafia" to "Mafia y Crimen",
+    "theme:legal" to "Abogados",
+    "label:venganza" to "Venganza",
+    "label:policial" to "Policial",
     "genre:accion" to "Acción",
     "genre:romance" to "Romance",
     "genre:comedia" to "Comedia",
     "genre:drama" to "Drama",
     "genre:fantasia" to "Fantasía",
-    "genre:suspenso" to "Suspenso",
+    "theme:suspenso" to "Suspenso",
     "genre:misterio" to "Misterio",
-    "genre:historico" to "Histórico",
-    "genre:escolar" to "Escolar",
-    "genre:ciencia-ficcion" to "Sci-Fi"
+    "theme:historico" to "Histórico",
+    "label:escolar" to "Escolar",
+    "genre:ciencia-ficcion" to "Sci-Fi",
+    "label:fantasmas" to "Fantasmas",
+    "label:del-odio-al-amor" to "Del Odio al Amor"
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -107,39 +114,21 @@ fun ExploreScreen(
         Spacer(modifier = Modifier.height(10.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .width(4.dp)
-                        .height(24.dp)
-                        .clip(CircleShape)
-                        .background(Brush.verticalGradient(listOf(OrchidPink, ElectricViolet)))
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                Text(
-                    text = "Explorar catálogo",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = Color.White
-                )
-            }
-            val loadedCount = (itemsState as? UiState.Success)?.data?.size ?: 0
-            if (loadedCount > 0) {
-                androidx.compose.material3.Surface(
-                    shape = CircleShape,
-                    color = DeepVioletContainer,
-                    border = BorderStroke(1.dp, ElectricViolet.copy(alpha = 0.55f))
-                ) {
-                    Text(
-                        text = "$loadedCount títulos",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = SoftLavender,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                    )
-                }
-            }
+            Box(
+                modifier = Modifier
+                    .width(4.dp)
+                    .height(24.dp)
+                    .clip(CircleShape)
+                    .background(Brush.verticalGradient(listOf(OrchidPink, ElectricViolet)))
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Text(
+                text = "Explorar catálogo",
+                style = MaterialTheme.typography.headlineMedium,
+                color = Color.White
+            )
         }
         Spacer(modifier = Modifier.height(12.dp))
 

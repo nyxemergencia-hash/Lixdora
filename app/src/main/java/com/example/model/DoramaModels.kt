@@ -66,6 +66,8 @@ data class HomeFeed(
     val featured: List<DoramaSummary>,
     val topTenDoramas: List<DoramaSummary> = emptyList(),
     val recentEpisodes: List<EpisodeItem>,
+    val medicalDoramas: List<DoramaSummary> = emptyList(),
+    val mafiaCrimeDoramas: List<DoramaSummary> = emptyList(),
     val popularDoramas: List<DoramaSummary>,
     val movies: List<DoramaSummary>
 )

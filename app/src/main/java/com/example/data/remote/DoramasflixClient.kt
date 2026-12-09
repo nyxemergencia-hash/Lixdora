@@ -16,8 +16,10 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.CacheControl
 import okhttp3.Dispatcher
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLDecoder
@@ -49,10 +51,48 @@ class DoramasflixClient {
     companion object {
         private const val BASE_URL = "https://doramasflix.io"
         private const val HOME_SUB_ES_URL = "https://doramasflix.io/?search=sub-espa%C3%B1ol"
+        private const val GRAPHQL_URL = "https://user-api.fluxcedene.net/graphql"
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private const val CACHE_TTL_MS = 180_000L
         private const val SECONDARY_PAGE_TIMEOUT_MS = 9_000L
         private const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+
+        private const val GQL_PAGINATION_DORAMA = """
+            query PaginationDorama(${'$'}sort: SortDorama, ${'$'}limit: Int, ${'$'}filter: FilterDoramasInput, ${'$'}page: Int) {
+              paginationDorama(sort: ${'$'}sort, limit: ${'$'}limit, filter: ${'$'}filter, page: ${'$'}page) {
+                pageInfo { currentPage pageCount hasNextPage }
+                items { name name_es slug first_air_date poster_path poster backdrop_path backdrop isFinish }
+              }
+            }
+        """
+
+        private const val GQL_PAGINATION_MOVIE = """
+            query PaginationMovie(${'$'}sort: SortMovie, ${'$'}limit: Int, ${'$'}filter: FilterMoviesInput, ${'$'}page: Int) {
+              paginationMovie(sort: ${'$'}sort, limit: ${'$'}limit, filter: ${'$'}filter, page: ${'$'}page) {
+                pageInfo { currentPage pageCount hasNextPage }
+                items { name name_es slug release_date poster_path poster backdrop_path backdrop }
+              }
+            }
+        """
+
+        private const val GQL_SEARCH_DORAMAS = """
+            query SearchFullDoramas(${'$'}input: String!, ${'$'}page: Int, ${'$'}perPage: Int) {
+              searchFullDoramas(input: ${'$'}input, page: ${'$'}page, perPage: ${'$'}perPage) {
+                pageInfo { currentPage pageCount hasNextPage }
+                items { slug name name_es poster_path poster backdrop_path backdrop first_air_date }
+              }
+            }
+        """
+
+        private const val GQL_SEARCH_MOVIES = """
+            query SearchFullMovies(${'$'}input: String!, ${'$'}page: Int, ${'$'}perPage: Int) {
+              searchFullMovies(input: ${'$'}input, page: ${'$'}page, perPage: ${'$'}perPage) {
+                pageInfo { currentPage pageCount hasNextPage }
+                items { slug name name_es poster_path poster backdrop_path backdrop release_date }
+              }
+            }
+        """
 
         private val CARD_REGEX = Regex(
             """<a\b([^>]*href="(/(doramas|peliculas)/([^"?#]+))"[^>]*)>(.*?)</a>""",
@@ -104,6 +144,84 @@ class DoramasflixClient {
                 .distinctBy { it.slug }
                 .take(10)
         }
+
+        internal fun parseGraphQlSummaryItems(
+            itemsArray: JSONArray?,
+            contentType: String
+        ): List<DoramaSummary> {
+            if (itemsArray == null || itemsArray.length() == 0) return emptyList()
+            val section = if (contentType == "pelicula") "peliculas" else "doramas"
+            val defaultBadge = if (contentType == "pelicula") "Película" else "Sub Español"
+            return buildList(itemsArray.length()) {
+                for (i in 0 until itemsArray.length()) {
+                    val obj = itemsArray.optJSONObject(i) ?: continue
+                    val slug = obj.optString("slug").trim()
+                    if (slug.isBlank()) continue
+                    val nameEs = obj.optString("name_es").trim()
+                    val nameOrig = obj.optString("name").trim()
+                    val title = decodeHtmlEntitiesStatic(
+                        nameEs.ifBlank { nameOrig }.ifBlank { slug.replace("-", " ") }
+                    )
+                    val posterPath = obj.optString("poster_path").trim()
+                    val posterDirect = obj.optString("poster").trim()
+                    val backdropPath = obj.optString("backdrop_path").trim()
+                    val backdropDirect = obj.optString("backdrop").trim()
+
+                    val posterUrl = when {
+                        posterPath.isNotBlank() -> toTmdbUrlStatic(posterPath, "w342")
+                        posterDirect.isNotBlank() -> posterDirect
+                        else -> ""
+                    }
+                    val backdropUrl = when {
+                        backdropPath.isNotBlank() -> toTmdbUrlStatic(backdropPath, "w780")
+                        backdropDirect.isNotBlank() -> backdropDirect
+                        else -> posterUrl
+                    }
+                    val rawDate = obj.optString("first_air_date")
+                        .ifBlank { obj.optString("release_date") }
+                    val year = if (rawDate.length >= 4 && rawDate.take(4).all { it.isDigit() }) {
+                        rawDate.take(4)
+                    } else {
+                        ""
+                    }
+                    val badge = if (contentType == "dorama" && obj.has("isFinish")) {
+                        if (obj.optBoolean("isFinish")) "Finalizado" else "En emisión"
+                    } else {
+                        defaultBadge
+                    }
+                    add(
+                        DoramaSummary(
+                            slug = slug,
+                            title = title,
+                            posterUrl = posterUrl,
+                            backdropUrl = backdropUrl,
+                            contentType = contentType,
+                            year = year,
+                            badge = badge,
+                            href = "/$section/$slug"
+                        )
+                    )
+                }
+            }
+        }
+
+        private fun toTmdbUrlStatic(pathOrUrl: String, width: String): String {
+            if (pathOrUrl.isBlank()) return ""
+            if (pathOrUrl.startsWith("http")) return pathOrUrl
+            val clean = if (pathOrUrl.startsWith("/")) pathOrUrl else "/$pathOrUrl"
+            return "https://image.tmdb.org/t/p/$width$clean"
+        }
+
+        private fun decodeHtmlEntitiesStatic(text: String): String {
+            return text
+                .replace("&amp;", "&")
+                .replace("&quot;", "\"")
+                .replace("&#39;", "'")
+                .replace("&#x27;", "'")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&nbsp;", " ")
+        }
     }
 
     private suspend fun fetchHtml(
@@ -146,32 +264,110 @@ class DoramasflixClient {
         }.orEmpty()
     }
 
+    private suspend fun executeGraphQl(
+        query: String,
+        variables: JSONObject
+    ): JSONObject? = withContext(Dispatchers.IO) {
+        val bodyJson = JSONObject()
+            .put("query", query)
+            .put("variables", variables)
+            .toString()
+        val request = Request.Builder()
+            .url(GRAPHQL_URL)
+            .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
+            .header("Content-Type", "application/json")
+            .header("Origin", BASE_URL)
+            .header("Referer", "$BASE_URL/")
+            .header("User-Agent", USER_AGENT)
+            .build()
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return@use null
+            val raw = response.body?.string().orEmpty()
+            if (raw.isBlank()) return@use null
+            runCatching { JSONObject(raw).optJSONObject("data") }.getOrNull()
+        }
+    }
+
+    private suspend fun fetchDoramaGraphQlPage(
+        page: Int,
+        limit: Int = 48,
+        sort: String = "POPULARITY_DESC",
+        genreSlug: String? = null,
+        labelSlug: String? = null
+    ): CatalogPage? = withTimeoutOrNull(SECONDARY_PAGE_TIMEOUT_MS) {
+        runCatching {
+            val filterObj = JSONObject().apply {
+                if (!genreSlug.isNullOrBlank()) put("genreSlug", genreSlug)
+                if (!labelSlug.isNullOrBlank()) put("labelSlug", labelSlug)
+            }
+            val vars = JSONObject()
+                .put("page", page)
+                .put("limit", limit)
+                .put("sort", sort)
+                .put("filter", filterObj)
+            val data = executeGraphQl(GQL_PAGINATION_DORAMA, vars) ?: return@runCatching null
+            val pag = data.optJSONObject("paginationDorama") ?: return@runCatching null
+            val items = parseGraphQlSummaryItems(pag.optJSONArray("items"), "dorama")
+                .distinctBy { it.slug }
+            val hasNext = pag.optJSONObject("pageInfo")?.optBoolean("hasNextPage", false) ?: false
+            CatalogPage(items = items, page = page, hasNextPage = hasNext)
+        }.getOrNull()
+    }
+
+    private suspend fun fetchMovieGraphQlPage(
+        page: Int,
+        limit: Int = 48,
+        sort: String = "POPULARITY_DESC"
+    ): CatalogPage? = withTimeoutOrNull(SECONDARY_PAGE_TIMEOUT_MS) {
+        runCatching {
+            val vars = JSONObject()
+                .put("page", page)
+                .put("limit", limit)
+                .put("sort", sort)
+                .put("filter", JSONObject())
+            val data = executeGraphQl(GQL_PAGINATION_MOVIE, vars) ?: return@runCatching null
+            val pag = data.optJSONObject("paginationMovie") ?: return@runCatching null
+            val items = parseGraphQlSummaryItems(pag.optJSONArray("items"), "pelicula")
+                .distinctBy { it.slug }
+            val hasNext = pag.optJSONObject("pageInfo")?.optBoolean("hasNextPage", false) ?: false
+            CatalogPage(items = items, page = page, hasNextPage = hasNext)
+        }.getOrNull()
+    }
+
+    suspend fun fetchMoreHomeDoramas(page: Int): CatalogPage = withContext(Dispatchers.Default) {
+        val gqlPage = fetchDoramaGraphQlPage(page = page, limit = 48, sort = "POPULARITY_DESC")
+        if (gqlPage != null) return@withContext gqlPage
+        CatalogPage(emptyList(), page, false)
+    }
+
     suspend fun fetchHomeFeed(): HomeFeed = withContext(Dispatchers.Default) {
         coroutineScope {
-            val homeHtmlDef = async { fetchHtml(HOME_SUB_ES_URL, useCache = false) }
+            val homeHtmlDef = async { fetchOptionalHtml(HOME_SUB_ES_URL, useCache = false) }
             val mainRootDef = async { fetchOptionalHtml(BASE_URL, useCache = true) }
-            val topViewsDef = async { fetchOptionalHtml("$BASE_URL/doramas?sort=views", useCache = true) }
-            val doramasP1Def = async { fetchOptionalHtml("$BASE_URL/doramas", useCache = true) }
-            val doramasP2Def = async { fetchOptionalHtml("$BASE_URL/doramas?page=2", useCache = true) }
-            val doramasP3Def = async { fetchOptionalHtml("$BASE_URL/doramas?page=3", useCache = true) }
-            val doramasP4Def = async { fetchOptionalHtml("$BASE_URL/doramas?page=4", useCache = true) }
-            val doramasP5Def = async { fetchOptionalHtml("$BASE_URL/doramas?page=5", useCache = true) }
-            val moviesP1Def = async { fetchOptionalHtml("$BASE_URL/peliculas", useCache = true) }
-            val moviesP2Def = async { fetchOptionalHtml("$BASE_URL/peliculas?page=2", useCache = true) }
+            val topPopDef = async { fetchDoramaGraphQlPage(page = 1, limit = 48, sort = "POPULARITY_DESC") }
+            val popPage2Def = async { fetchDoramaGraphQlPage(page = 2, limit = 48, sort = "POPULARITY_DESC") }
+            val popPage3Def = async { fetchDoramaGraphQlPage(page = 3, limit = 48, sort = "POPULARITY_DESC") }
+            val recentDoramasDef = async { fetchDoramaGraphQlPage(page = 1, limit = 24, sort = "CREATEDAT_DESC") }
+            val medicalDef = async { fetchDoramaGraphQlPage(page = 1, limit = 18, sort = "POPULARITY_DESC", labelSlug = "medico") }
+            val mafiaCrimeDef = async { fetchDoramaGraphQlPage(page = 1, limit = 18, sort = "POPULARITY_DESC", genreSlug = "crimen") }
+            val moviesPage1Def = async { fetchMovieGraphQlPage(page = 1, limit = 36, sort = "POPULARITY_DESC") }
 
             val html = homeHtmlDef.await()
             val rootHtml = mainRootDef.await()
-            val topViewsHtml = topViewsDef.await()
-            val doramasP1Html = doramasP1Def.await()
-            val doramasP2Html = doramasP2Def.await()
-            val doramasP3Html = doramasP3Def.await()
-            val doramasP4Html = doramasP4Def.await()
-            val doramasP5Html = doramasP5Def.await()
-            val moviesP1Html = moviesP1Def.await()
-            val moviesP2Html = moviesP2Def.await()
+            val topPop1 = topPopDef.await()?.items.orEmpty()
+            val pop2 = popPage2Def.await()?.items.orEmpty()
+            val pop3 = popPage3Def.await()?.items.orEmpty()
+            val recentDoramas = recentDoramasDef.await()?.items.orEmpty()
+            val medicalList = medicalDef.await()?.items.orEmpty()
+            val mafiaCrimeList = mafiaCrimeDef.await()?.items.orEmpty()
+            val gqlMovies = moviesPage1Def.await()?.items.orEmpty()
+
+            if (html.isBlank() && rootHtml.isBlank() && topPop1.isEmpty()) {
+                throw IllegalStateException("No se pudo conectar con Doramasflix")
+            }
 
             discoverGenresFromHtml(html)
-            discoverGenresFromHtml(doramasP1Html)
+            discoverGenresFromHtml(rootHtml)
 
             val rscText = extractRscPayload(html.ifBlank { rootHtml })
             val featuredFromSlides = parseHeroSlides(rscText).ifEmpty {
@@ -179,41 +375,35 @@ class DoramasflixClient {
             }
             val homeCards = parseAnchorCards(html)
             val rootCards = parseAnchorCards(rootHtml)
-            val topViewCards = parseAnchorCards(topViewsHtml)
-            val p1Cards = parseAnchorCards(doramasP1Html)
-            val p2Cards = parseAnchorCards(doramasP2Html)
-            val p3Cards = parseAnchorCards(doramasP3Html)
-            val p4Cards = parseAnchorCards(doramasP4Html)
-            val p5Cards = parseAnchorCards(doramasP5Html)
-            val movieCards = parseAnchorCards(moviesP1Html) + parseAnchorCards(moviesP2Html)
-
             val recentEpisodes = parseRecentEpisodes(html)
                 .ifEmpty { parseRecentEpisodes(rootHtml) }
 
-            val doramas = (homeCards + rootCards + p1Cards + p2Cards + p3Cards + p4Cards + p5Cards)
+            val doramas = (recentDoramas.take(12) + topPop1 + pop2 + pop3 + homeCards + rootCards)
                 .filter { it.contentType == "dorama" }
                 .distinctBy { it.slug }
 
             val topTen = buildRankedTopTen(
-                mostViewedDoramas = topViewCards.filter { it.contentType == "dorama" },
+                mostViewedDoramas = topPop1.take(10),
                 featuredSlides = featuredFromSlides,
-                fallbackDoramas = (rootCards + homeCards + p1Cards).filter { it.contentType == "dorama" }
+                fallbackDoramas = (rootCards + homeCards).filter { it.contentType == "dorama" }
             )
 
-            val movies = (homeCards + rootCards + movieCards)
+            val movies = (gqlMovies + homeCards + rootCards)
                 .filter { it.contentType == "pelicula" }
                 .distinctBy { it.slug }
 
             val featured = if (featuredFromSlides.isNotEmpty()) {
                 featuredFromSlides
             } else {
-                doramas.take(8)
+                topTen.take(8).ifEmpty { doramas.take(8) }
             }
 
             HomeFeed(
                 featured = featured.distinctBy { it.slug },
                 topTenDoramas = topTen,
                 recentEpisodes = recentEpisodes.distinctBy { it.slug },
+                medicalDoramas = medicalList.distinctBy { it.slug },
+                mafiaCrimeDoramas = mafiaCrimeList.distinctBy { it.slug },
                 popularDoramas = doramas,
                 movies = movies
             )
@@ -230,80 +420,51 @@ class DoramasflixClient {
             filterKey == "peliculas" -> {
                 if (page <= 1) {
                     coroutineScope {
-                        val p1Def = async { runCatching { fetchHtml("$BASE_URL/peliculas", useCache = useCache) }.getOrNull().orEmpty() }
-                        val p2Def = async { runCatching { fetchHtml("$BASE_URL/peliculas?page=2", useCache = useCache) }.getOrNull().orEmpty() }
-                        val p1Html = p1Def.await()
-                        val p2Html = p2Def.await()
-                        if (p1Html.isBlank() && p2Html.isBlank()) {
-                            throw IllegalStateException("No se pudieron cargar las películas de Doramasflix")
+                        val m1Def = async { fetchMovieGraphQlPage(page = 1, limit = 48, sort = "POPULARITY_DESC") }
+                        val m2Def = async { fetchMovieGraphQlPage(page = 2, limit = 48, sort = "POPULARITY_DESC") }
+                        val m1 = m1Def.await()
+                        val m2 = m2Def.await()
+                        val gqlCombined = ((m1?.items.orEmpty()) + (m2?.items.orEmpty())).distinctBy { it.slug }
+                        if (gqlCombined.isNotEmpty()) {
+                            val lastPage = if (!m2?.items.isNullOrEmpty()) 2 else 1
+                            val hasNext = if (lastPage == 2) m2?.hasNextPage ?: false else m1?.hasNextPage ?: false
+                            return@coroutineScope CatalogPage(items = gqlCombined, page = lastPage, hasNextPage = hasNext)
                         }
-                        val items = (parseAnchorCards(p1Html) + parseAnchorCards(p2Html))
-                            .filter { it.contentType == "pelicula" }
-                            .distinctBy { it.slug }
-                        val lastNonBlank = p2Html.ifBlank { p1Html }
-                        val lastPage = if (p2Html.isNotBlank()) 2 else 1
-                        CatalogPage(
-                            items = items,
-                            page = lastPage,
-                            hasNextPage = hasMorePages(lastNonBlank, lastPage, items.size / lastPage)
-                        )
+                        val p1Html = runCatching { fetchHtml("$BASE_URL/peliculas", useCache = useCache) }.getOrNull().orEmpty()
+                        if (p1Html.isBlank()) throw IllegalStateException("No se pudieron cargar las películas de Doramasflix")
+                        val items = parseAnchorCards(p1Html).filter { it.contentType == "pelicula" }.distinctBy { it.slug }
+                        CatalogPage(items = items, page = 1, hasNextPage = false)
                     }
                 } else {
-                    val url = "$BASE_URL/peliculas?page=$page"
-                    val html = fetchHtml(url, useCache = useCache)
-                    val items = parseAnchorCards(html)
-                        .filter { it.contentType == "pelicula" }
-                        .distinctBy { it.slug }
-                    CatalogPage(
-                        items = items,
-                        page = page,
-                        hasNextPage = hasMorePages(html, page, items.size)
-                    )
+                    val gql = fetchMovieGraphQlPage(page = page, limit = 48, sort = "POPULARITY_DESC")
+                    if (gql != null) return@withContext gql
+                    CatalogPage(emptyList(), page, false)
                 }
             }
 
             filterKey == "doramas" -> {
                 if (page <= 1) {
                     coroutineScope {
-                        val p1Def = async { runCatching { fetchHtml("$BASE_URL/doramas", useCache = useCache) }.getOrNull().orEmpty() }
-                        val p2Def = async { fetchOptionalHtml("$BASE_URL/doramas?page=2", useCache = useCache) }
-                        val p3Def = async { fetchOptionalHtml("$BASE_URL/doramas?page=3", useCache = useCache) }
-                        val p4Def = async { fetchOptionalHtml("$BASE_URL/doramas?page=4", useCache = useCache) }
-                        val p5Def = async { fetchOptionalHtml("$BASE_URL/doramas?page=5", useCache = useCache) }
-                        val p1Html = p1Def.await()
-                        val p2Html = p2Def.await()
-                        val p3Html = p3Def.await()
-                        val p4Html = p4Def.await()
-                        val p5Html = p5Def.await()
-                        if (p1Html.isBlank() && p2Html.isBlank() && p3Html.isBlank()) {
-                            throw IllegalStateException("No se pudieron cargar los doramas de Doramasflix")
+                        val d1Def = async { fetchDoramaGraphQlPage(page = 1, limit = 48, sort = "POPULARITY_DESC") }
+                        val d2Def = async { fetchDoramaGraphQlPage(page = 2, limit = 48, sort = "POPULARITY_DESC") }
+                        val d1 = d1Def.await()
+                        val d2 = d2Def.await()
+                        val gqlCombined = ((d1?.items.orEmpty()) + (d2?.items.orEmpty())).distinctBy { it.slug }
+                        if (gqlCombined.isNotEmpty()) {
+                            val lastPage = if (!d2?.items.isNullOrEmpty()) 2 else 1
+                            val hasNext = if (lastPage == 2) d2?.hasNextPage ?: false else d1?.hasNextPage ?: false
+                            return@coroutineScope CatalogPage(items = gqlCombined, page = lastPage, hasNextPage = hasNext)
                         }
+                        val p1Html = runCatching { fetchHtml("$BASE_URL/doramas", useCache = useCache) }.getOrNull().orEmpty()
+                        if (p1Html.isBlank()) throw IllegalStateException("No se pudieron cargar los doramas de Doramasflix")
                         discoverGenresFromHtml(p1Html)
-                        val pagesHtml = listOf(p1Html, p2Html, p3Html, p4Html, p5Html)
-                        val parsedPerPage = pagesHtml.map { h ->
-                            parseAnchorCards(h).filter { it.contentType == "dorama" }
-                        }
-                        val items = parsedPerPage.flatten().distinctBy { it.slug }
-                        val lastNonEmptyIdx = parsedPerPage.indexOfLast { it.isNotEmpty() }.coerceAtLeast(0)
-                        val lastPage = lastNonEmptyIdx + 1
-                        CatalogPage(
-                            items = items,
-                            page = lastPage,
-                            hasNextPage = hasMorePages(pagesHtml[lastNonEmptyIdx], lastPage, parsedPerPage[lastNonEmptyIdx].size)
-                        )
+                        val items = parseAnchorCards(p1Html).filter { it.contentType == "dorama" }.distinctBy { it.slug }
+                        CatalogPage(items = items, page = 1, hasNextPage = false)
                     }
                 } else {
-                    val url = "$BASE_URL/doramas?page=$page"
-                    val html = fetchHtml(url, useCache = useCache)
-                    discoverGenresFromHtml(html)
-                    val items = parseAnchorCards(html)
-                        .filter { it.contentType == "dorama" }
-                        .distinctBy { it.slug }
-                    CatalogPage(
-                        items = items,
-                        page = page,
-                        hasNextPage = hasMorePages(html, page, items.size)
-                    )
+                    val gql = fetchDoramaGraphQlPage(page = page, limit = 48, sort = "POPULARITY_DESC")
+                    if (gql != null) return@withContext gql
+                    CatalogPage(emptyList(), page, false)
                 }
             }
 
@@ -312,72 +473,58 @@ class DoramasflixClient {
                 fetchGenreCatalogPage(requestedSlug, page, useCache)
             }
 
+            filterKey.startsWith("label:") -> {
+                val requestedSlug = filterKey.removePrefix("label:").trim()
+                fetchLabelCatalogPage(requestedSlug, page, useCache)
+            }
+
+            filterKey.startsWith("theme:") -> {
+                val themeKey = filterKey.removePrefix("theme:").trim()
+                fetchThemeCatalogPage(themeKey, page, useCache)
+            }
+
             else -> coroutineScope {
                 if (page <= 1) {
-                    val d1Def = async { runCatching { fetchHtml("$BASE_URL/doramas", useCache = useCache) }.getOrNull().orEmpty() }
-                    val d2Def = async { fetchOptionalHtml("$BASE_URL/doramas?page=2", useCache = useCache) }
-                    val d3Def = async { fetchOptionalHtml("$BASE_URL/doramas?page=3", useCache = useCache) }
-                    val d4Def = async { fetchOptionalHtml("$BASE_URL/doramas?page=4", useCache = useCache) }
-                    val d5Def = async { fetchOptionalHtml("$BASE_URL/doramas?page=5", useCache = useCache) }
-                    val m1Def = async { fetchOptionalHtml("$BASE_URL/peliculas", useCache = useCache) }
-                    val m2Def = async { fetchOptionalHtml("$BASE_URL/peliculas?page=2", useCache = useCache) }
+                    val d1Def = async { fetchDoramaGraphQlPage(page = 1, limit = 48, sort = "POPULARITY_DESC") }
+                    val d2Def = async { fetchDoramaGraphQlPage(page = 2, limit = 48, sort = "POPULARITY_DESC") }
+                    val m1Def = async { fetchMovieGraphQlPage(page = 1, limit = 36, sort = "POPULARITY_DESC") }
 
-                    val dPages = listOf(d1Def.await(), d2Def.await(), d3Def.await(), d4Def.await(), d5Def.await())
+                    val d1 = d1Def.await()
+                    val d2 = d2Def.await()
                     val m1 = m1Def.await()
-                    val m2 = m2Def.await()
 
-                    if (dPages[0].isBlank() && m1.isBlank()) {
+                    val doramaItems = ((d1?.items.orEmpty()) + (d2?.items.orEmpty())).distinctBy { it.slug }
+                    val movieItems = m1?.items.orEmpty().distinctBy { it.slug }
+                    if (doramaItems.isNotEmpty() || movieItems.isNotEmpty()) {
+                        val combined = interleaveLists(doramaItems, movieItems)
+                            .distinctBy { "${it.contentType}_${it.slug}" }
+                        val lastPage = if (!d2?.items.isNullOrEmpty()) 2 else 1
+                        val hasNext = (if (lastPage == 2) d2?.hasNextPage else d1?.hasNextPage) ?: false
+                        return@coroutineScope CatalogPage(items = combined, page = lastPage, hasNextPage = hasNext)
+                    }
+
+                    val d1Html = runCatching { fetchHtml("$BASE_URL/doramas", useCache = useCache) }.getOrNull().orEmpty()
+                    val m1Html = runCatching { fetchHtml("$BASE_URL/peliculas", useCache = useCache) }.getOrNull().orEmpty()
+                    if (d1Html.isBlank() && m1Html.isBlank()) {
                         throw IllegalStateException("No se pudo cargar el catálogo de Doramasflix")
                     }
-                    discoverGenresFromHtml(dPages[0])
-
-                    val dParsedPerPage = dPages.map { h ->
-                        parseAnchorCards(h).filter { it.contentType == "dorama" }
-                    }
-                    val doramaItems = dParsedPerPage.flatten().distinctBy { it.slug }
-                    val movieItems = (parseAnchorCards(m1) + parseAnchorCards(m2))
-                        .filter { it.contentType == "pelicula" }
-                        .distinctBy { it.slug }
-
-                    val combined = interleaveLists(doramaItems, movieItems)
-                        .distinctBy { "${it.contentType}_${it.slug}" }
-                    val lastNonEmptyIdx = dParsedPerPage.indexOfLast { it.isNotEmpty() }.coerceAtLeast(0)
-                    val lastDoramaPage = lastNonEmptyIdx + 1
-                    val hasNext = hasMorePages(
-                        dPages[lastNonEmptyIdx],
-                        lastDoramaPage,
-                        dParsedPerPage[lastNonEmptyIdx].size
-                    )
-
-                    CatalogPage(
-                        items = combined,
-                        page = lastDoramaPage,
-                        hasNextPage = hasNext
-                    )
+                    discoverGenresFromHtml(d1Html)
+                    val fallbackCombined = interleaveLists(
+                        parseAnchorCards(d1Html).filter { it.contentType == "dorama" }.distinctBy { it.slug },
+                        parseAnchorCards(m1Html).filter { it.contentType == "pelicula" }.distinctBy { it.slug }
+                    ).distinctBy { "${it.contentType}_${it.slug}" }
+                    CatalogPage(items = fallbackCombined, page = 1, hasNextPage = false)
                 } else {
-                    val doramasDef = async {
-                        runCatching { fetchHtml("$BASE_URL/doramas?page=$page", useCache = useCache) }.getOrNull().orEmpty()
-                    }
-                    val moviesDef = async {
-                        runCatching { fetchHtml("$BASE_URL/peliculas?page=$page", useCache = useCache) }.getOrNull().orEmpty()
-                    }
-                    val doramasHtml = doramasDef.await()
-                    val moviesHtml = moviesDef.await()
-                    if (doramasHtml.isBlank() && moviesHtml.isBlank()) {
-                        return@coroutineScope CatalogPage(emptyList(), page, false)
-                    }
-                    discoverGenresFromHtml(doramasHtml)
-                    val doramaItems = parseAnchorCards(doramasHtml).filter { it.contentType == "dorama" }
-                    val movieItems = parseAnchorCards(moviesHtml).filter { it.contentType == "pelicula" }
+                    val doramasDef = async { fetchDoramaGraphQlPage(page = page, limit = 48, sort = "POPULARITY_DESC") }
+                    val moviesDef = async { fetchMovieGraphQlPage(page = page, limit = 24, sort = "POPULARITY_DESC") }
+                    val dPage = doramasDef.await()
+                    val mPage = moviesDef.await()
+                    val doramaItems = dPage?.items.orEmpty()
+                    val movieItems = mPage?.items.orEmpty()
                     val combined = interleaveLists(doramaItems, movieItems)
                         .distinctBy { "${it.contentType}_${it.slug}" }
-                    val hasNext = hasMorePages(doramasHtml, page, doramaItems.size) ||
-                        hasMorePages(moviesHtml, page, movieItems.size)
-                    CatalogPage(
-                        items = combined,
-                        page = page,
-                        hasNextPage = hasNext
-                    )
+                    val hasNext = (dPage?.hasNextPage ?: false) || (mPage?.hasNextPage ?: false)
+                    CatalogPage(items = combined, page = page, hasNextPage = hasNext)
                 }
             }
         }
@@ -391,43 +538,181 @@ class DoramasflixClient {
         val candidateSlugs = resolveGenreCandidateSlugs(requestedSlug)
         for (slug in candidateSlugs) {
             if (page <= 1) {
-                val pair = coroutineScope {
-                    val p1Def = async { runCatching { fetchHtml("$BASE_URL/generos/$slug", useCache = useCache) }.getOrNull().orEmpty() }
-                    val p2Def = async { runCatching { fetchHtml("$BASE_URL/generos/$slug?page=2", useCache = useCache) }.getOrNull().orEmpty() }
-                    p1Def.await() to p2Def.await()
+                val (g1, g2) = coroutineScope {
+                    val d1 = async { fetchDoramaGraphQlPage(page = 1, limit = 48, sort = "POPULARITY_DESC", genreSlug = slug) }
+                    val d2 = async { fetchDoramaGraphQlPage(page = 2, limit = 48, sort = "POPULARITY_DESC", genreSlug = slug) }
+                    d1.await() to d2.await()
                 }
-                val p1Html = pair.first
-                val p2Html = pair.second
-                if (p1Html.isNotBlank()) {
-                    val p1Cards = parseAnchorCards(p1Html)
-                    val p2Cards = parseAnchorCards(p2Html)
-                    val cards = (p1Cards + p2Cards).distinctBy { "${it.contentType}_${it.slug}" }
+                val combined = ((g1?.items.orEmpty()) + (g2?.items.orEmpty())).distinctBy { it.slug }
+                if (combined.isNotEmpty()) {
+                    val lastPage = if (!g2?.items.isNullOrEmpty()) 2 else 1
+                    val hasNext = if (lastPage == 2) g2?.hasNextPage ?: false else g1?.hasNextPage ?: false
+                    return CatalogPage(items = combined, page = lastPage, hasNextPage = hasNext)
+                }
+                val html = runCatching { fetchHtml("$BASE_URL/generos/$slug", useCache = useCache) }.getOrNull().orEmpty()
+                if (html.isNotBlank()) {
+                    val cards = parseAnchorCards(html).distinctBy { "${it.contentType}_${it.slug}" }
                     if (cards.isNotEmpty()) {
-                        val lastPage = if (p2Cards.isNotEmpty()) 2 else 1
-                        val checkHtml = if (lastPage == 2) p2Html else p1Html
-                        val checkCount = if (lastPage == 2) p2Cards.size else p1Cards.size
-                        return CatalogPage(
-                            items = cards,
-                            page = lastPage,
-                            hasNextPage = hasMorePages(checkHtml, lastPage, checkCount)
-                        )
+                        return CatalogPage(items = cards, page = 1, hasNextPage = false)
                     }
                 }
             } else {
-                val url = "$BASE_URL/generos/$slug?page=$page"
-                val html = runCatching { fetchHtml(url, useCache = useCache) }.getOrNull().orEmpty()
-                if (html.isNotBlank()) {
-                    val cards = parseAnchorCards(html).distinctBy { "${it.contentType}_${it.slug}" }
-                    return CatalogPage(
-                        items = cards,
-                        page = page,
-                        hasNextPage = hasMorePages(html, page, cards.size)
-                    )
+                val gql = fetchDoramaGraphQlPage(page = page, limit = 48, sort = "POPULARITY_DESC", genreSlug = slug)
+                if (gql != null && gql.items.isNotEmpty()) {
+                    return gql
                 }
             }
         }
         val fallbackTerm = requestedSlug.replace("-", " ")
         return searchCatalogPage(fallbackTerm, page)
+    }
+
+    private suspend fun fetchLabelCatalogPage(
+        labelSlug: String,
+        page: Int,
+        useCache: Boolean
+    ): CatalogPage {
+        if (page <= 1) {
+            val (l1, l2) = coroutineScope {
+                val d1 = async { fetchDoramaGraphQlPage(page = 1, limit = 48, sort = "POPULARITY_DESC", labelSlug = labelSlug) }
+                val d2 = async { fetchDoramaGraphQlPage(page = 2, limit = 48, sort = "POPULARITY_DESC", labelSlug = labelSlug) }
+                d1.await() to d2.await()
+            }
+            val combined = ((l1?.items.orEmpty()) + (l2?.items.orEmpty())).distinctBy { it.slug }
+            if (combined.isNotEmpty()) {
+                val lastPage = if (!l2?.items.isNullOrEmpty()) 2 else 1
+                val hasNext = if (lastPage == 2) l2?.hasNextPage ?: false else l1?.hasNextPage ?: false
+                return CatalogPage(items = combined, page = lastPage, hasNextPage = hasNext)
+            }
+            val html = runCatching { fetchHtml("$BASE_URL/etiquetas/$labelSlug", useCache = useCache) }.getOrNull().orEmpty()
+            if (html.isNotBlank()) {
+                val cards = parseAnchorCards(html).distinctBy { "${it.contentType}_${it.slug}" }
+                if (cards.isNotEmpty()) {
+                    return CatalogPage(items = cards, page = 1, hasNextPage = false)
+                }
+            }
+        } else {
+            val gql = fetchDoramaGraphQlPage(page = page, limit = 48, sort = "POPULARITY_DESC", labelSlug = labelSlug)
+            if (gql != null && gql.items.isNotEmpty()) {
+                return gql
+            }
+        }
+        return searchCatalogPage(labelSlug.replace("-", " "), page)
+    }
+
+    private suspend fun fetchThemeCatalogPage(
+        themeKey: String,
+        page: Int,
+        useCache: Boolean
+    ): CatalogPage = when (themeKey) {
+        "medicos" -> {
+            if (page <= 1) {
+                coroutineScope {
+                    val m1 = async { fetchDoramaGraphQlPage(page = 1, limit = 48, sort = "POPULARITY_DESC", labelSlug = "medico") }
+                    val m2 = async { fetchDoramaGraphQlPage(page = 1, limit = 48, sort = "POPULARITY_DESC", labelSlug = "medicina") }
+                    val r1 = m1.await()
+                    val r2 = m2.await()
+                    val combined = ((r1?.items.orEmpty()) + (r2?.items.orEmpty())).distinctBy { it.slug }
+                    if (combined.isNotEmpty()) {
+                        CatalogPage(items = combined, page = 1, hasNextPage = r1?.hasNextPage ?: false)
+                    } else {
+                        searchCatalogPage("medico", 1)
+                    }
+                }
+            } else {
+                fetchDoramaGraphQlPage(page = page, limit = 48, sort = "POPULARITY_DESC", labelSlug = "medico")
+                    ?: CatalogPage(emptyList(), page, false)
+            }
+        }
+
+        "mafia" -> {
+            if (page <= 1) {
+                coroutineScope {
+                    val mafiaSearch = async {
+                        runCatching {
+                            val vars = JSONObject().put("input", "mafia").put("page", 1).put("perPage", 16)
+                            val obj = executeGraphQl(GQL_SEARCH_DORAMAS, vars)?.optJSONObject("searchFullDoramas")
+                            parseGraphQlSummaryItems(obj?.optJSONArray("items"), "dorama")
+                        }.getOrDefault(emptyList())
+                    }
+                    val crimePage = async {
+                        fetchDoramaGraphQlPage(page = 1, limit = 48, sort = "POPULARITY_DESC", genreSlug = "crimen")
+                    }
+                    val mList = mafiaSearch.await()
+                    val cRes = crimePage.await()
+                    val combined = (mList + cRes?.items.orEmpty()).distinctBy { it.slug }
+                    if (combined.isNotEmpty()) {
+                        CatalogPage(items = combined, page = 1, hasNextPage = cRes?.hasNextPage ?: true)
+                    } else {
+                        searchCatalogPage("mafia", 1)
+                    }
+                }
+            } else {
+                fetchDoramaGraphQlPage(page = page, limit = 48, sort = "POPULARITY_DESC", genreSlug = "crimen")
+                    ?: CatalogPage(emptyList(), page, false)
+            }
+        }
+
+        "legal" -> {
+            if (page <= 1) {
+                coroutineScope {
+                    val leyesDef = async { fetchDoramaGraphQlPage(page = 1, limit = 48, sort = "POPULARITY_DESC", labelSlug = "leyes") }
+                    val legalDef = async { fetchDoramaGraphQlPage(page = 1, limit = 36, sort = "POPULARITY_DESC", labelSlug = "legal") }
+                    val fiscalesDef = async { fetchDoramaGraphQlPage(page = 1, limit = 36, sort = "POPULARITY_DESC", labelSlug = "fiscales") }
+                    val lRes = leyesDef.await()
+                    val combined = (lRes?.items.orEmpty() + legalDef.await()?.items.orEmpty() + fiscalesDef.await()?.items.orEmpty())
+                        .distinctBy { it.slug }
+                    if (combined.isNotEmpty()) {
+                        CatalogPage(items = combined, page = 1, hasNextPage = lRes?.hasNextPage ?: false)
+                    } else {
+                        searchCatalogPage("abogado", 1)
+                    }
+                }
+            } else {
+                fetchDoramaGraphQlPage(page = page, limit = 48, sort = "POPULARITY_DESC", labelSlug = "leyes")
+                    ?: CatalogPage(emptyList(), page, false)
+            }
+        }
+
+        "suspenso" -> {
+            if (page <= 1) {
+                coroutineScope {
+                    val thrillerDef = async { fetchDoramaGraphQlPage(page = 1, limit = 48, sort = "POPULARITY_DESC", genreSlug = "thriller") }
+                    val suspDef = async { fetchDoramaGraphQlPage(page = 1, limit = 24, sort = "POPULARITY_DESC", labelSlug = "suspenso") }
+                    val tRes = thrillerDef.await()
+                    val combined = (tRes?.items.orEmpty() + suspDef.await()?.items.orEmpty()).distinctBy { it.slug }
+                    if (combined.isNotEmpty()) {
+                        CatalogPage(items = combined, page = 1, hasNextPage = tRes?.hasNextPage ?: false)
+                    } else {
+                        fetchGenreCatalogPage("thriller", 1, useCache)
+                    }
+                }
+            } else {
+                fetchDoramaGraphQlPage(page = page, limit = 48, sort = "POPULARITY_DESC", genreSlug = "thriller")
+                    ?: CatalogPage(emptyList(), page, false)
+            }
+        }
+
+        "historico" -> {
+            if (page <= 1) {
+                coroutineScope {
+                    val histLabelDef = async { fetchDoramaGraphQlPage(page = 1, limit = 48, sort = "POPULARITY_DESC", labelSlug = "historico") }
+                    val histGenreDef = async { fetchDoramaGraphQlPage(page = 1, limit = 36, sort = "POPULARITY_DESC", genreSlug = "history") }
+                    val lRes = histLabelDef.await()
+                    val combined = (lRes?.items.orEmpty() + histGenreDef.await()?.items.orEmpty()).distinctBy { it.slug }
+                    if (combined.isNotEmpty()) {
+                        CatalogPage(items = combined, page = 1, hasNextPage = lRes?.hasNextPage ?: false)
+                    } else {
+                        fetchGenreCatalogPage("history", 1, useCache)
+                    }
+                }
+            } else {
+                fetchDoramaGraphQlPage(page = page, limit = 48, sort = "POPULARITY_DESC", labelSlug = "historico")
+                    ?: CatalogPage(emptyList(), page, false)
+            }
+        }
+
+        else -> fetchGenreCatalogPage(themeKey, page, useCache)
     }
 
     private suspend fun resolveGenreCandidateSlugs(requestedSlug: String): List<String> {
@@ -499,6 +784,35 @@ class DoramasflixClient {
         withContext(Dispatchers.Default) {
             val trimmed = query.trim()
             if (trimmed.isBlank()) return@withContext CatalogPage(emptyList(), page, false)
+
+            val gqlResult = withTimeoutOrNull(SECONDARY_PAGE_TIMEOUT_MS) {
+                coroutineScope {
+                    val dDef = async {
+                        runCatching {
+                            val vars = JSONObject().put("input", trimmed).put("page", page).put("perPage", 36)
+                            executeGraphQl(GQL_SEARCH_DORAMAS, vars)?.optJSONObject("searchFullDoramas")
+                        }.getOrNull()
+                    }
+                    val mDef = async {
+                        runCatching {
+                            val vars = JSONObject().put("input", trimmed).put("page", page).put("perPage", 24)
+                            executeGraphQl(GQL_SEARCH_MOVIES, vars)?.optJSONObject("searchFullMovies")
+                        }.getOrNull()
+                    }
+                    val dObj = dDef.await()
+                    val mObj = mDef.await()
+                    if (dObj == null && mObj == null) return@coroutineScope null
+                    val dItems = parseGraphQlSummaryItems(dObj?.optJSONArray("items"), "dorama")
+                    val mItems = parseGraphQlSummaryItems(mObj?.optJSONArray("items"), "pelicula")
+                    val combined = interleaveLists(dItems, mItems)
+                        .distinctBy { "${it.contentType}_${it.slug}" }
+                    val dHasNext = dObj?.optJSONObject("pageInfo")?.optBoolean("hasNextPage", false) ?: false
+                    val mHasNext = mObj?.optJSONObject("pageInfo")?.optBoolean("hasNextPage", false) ?: false
+                    CatalogPage(items = combined, page = page, hasNextPage = dHasNext || mHasNext)
+                }
+            }
+            if (gqlResult != null) return@withContext gqlResult
+
             val encoded = URLEncoder.encode(trimmed, "UTF-8")
             val url = if (page <= 1) "$BASE_URL/buscar?q=$encoded" else "$BASE_URL/buscar?q=$encoded&page=$page"
             val html = fetchHtml(url, useCache = true)

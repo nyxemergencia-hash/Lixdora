@@ -211,6 +211,8 @@ private fun LixdoraMainShell(
 
     val homeState by viewModel.homeState.collectAsStateWithLifecycle()
     val isRefreshingHome by viewModel.isRefreshingHome.collectAsStateWithLifecycle()
+    val isLoadingMoreHome by viewModel.isLoadingMoreHome.collectAsStateWithLifecycle()
+    val hasMoreHomeDoramas by viewModel.hasMoreHomeDoramas.collectAsStateWithLifecycle()
     val exploreItems by viewModel.exploreItems.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val exploreFilter by viewModel.exploreFilter.collectAsStateWithLifecycle()
@@ -367,12 +369,25 @@ private fun LixdoraMainShell(
                             HomeScreen(
                                 homeState = homeState,
                                 isRefreshing = isRefreshingHome,
+                                isLoadingMoreDoramas = isLoadingMoreHome,
+                                hasMoreHomeDoramas = hasMoreHomeDoramas,
                                 historyState = historyState,
                                 savedSlugs = savedSlugs,
                                 onRetry = { viewModel.loadHome(forceSpinner = true) },
                                 onRefresh = { viewModel.loadHome(forceSpinner = false) },
+                                onLoadMoreDoramas = viewModel::loadMoreHomeDoramas,
                                 onResumeCheck = { viewModel.refreshHomeIfStale() },
                                 onSearchClick = {
+                                    navController.navigate(ExploreRoute) {
+                                        popUpTo(navController.graph.findStartDestination().id) {
+                                            saveState = true
+                                        }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                },
+                                onOpenCategory = { filterKey ->
+                                    viewModel.setExploreFilter(filterKey)
                                     navController.navigate(ExploreRoute) {
                                         popUpTo(navController.graph.findStartDestination().id) {
                                             saveState = true
