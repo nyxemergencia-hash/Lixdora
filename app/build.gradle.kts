@@ -17,8 +17,8 @@ android {
     applicationId = "com.aistudio.lixdora.kxvmqr"
     minSdk = 24
     targetSdk = 36
-    versionCode = 3
-    versionName = "1.2.0"
+    versionCode = System.getenv("LIXDORA_VERSION_CODE")?.trim()?.toIntOrNull() ?: 3
+    versionName = System.getenv("LIXDORA_VERSION_NAME")?.trim()?.takeIf { it.isNotEmpty() } ?: "1.2.1"
 
     val updateCheckUrl = (System.getenv("LIXDORA_UPDATE_URL") ?: "")
       .trim()

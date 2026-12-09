@@ -49,8 +49,10 @@ class AppUpdateManagerTest {
     @Test
     fun `isUpdateAvailable compares semantic versions and build codes accurately`() {
         assertTrue(AppUpdateManager.isUpdateAvailable("1.3.0", 4, "1.2.0", 3))
+        assertTrue(AppUpdateManager.isUpdateAvailable("1.2.1", 3, "1.2.0", 3))
+        assertTrue(AppUpdateManager.isUpdateAvailable("1.2.2", 3, "1.2.1", 3))
         assertTrue(AppUpdateManager.isUpdateAvailable("1.2.0", 4, "1.2.0", 3))
-        assertFalse(AppUpdateManager.isUpdateAvailable("1.2.0", 3, "1.2.0", 3))
+        assertFalse(AppUpdateManager.isUpdateAvailable("1.2.1", 3, "1.2.1", 3))
         assertFalse(AppUpdateManager.isUpdateAvailable("1.1.0", 2, "1.2.0", 3))
     }
 

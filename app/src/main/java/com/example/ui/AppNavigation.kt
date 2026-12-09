@@ -673,7 +673,7 @@ private fun LixdoraMainShell(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Actualiza directamente encima de tu instalación actual sin desinstalar la app. Tus doramas, favoritos e historial se mantendrán intactos.",
+                        text = "Tienes v${com.example.BuildConfig.VERSION_NAME} (Compilación ${com.example.BuildConfig.VERSION_CODE}). Actualiza a v${info.versionName} encima de tu instalación actual sin desinstalar ni perder tus datos.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = Color.White
                     )

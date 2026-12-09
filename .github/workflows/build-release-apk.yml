@@ -20,6 +20,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -80,11 +82,74 @@ jobs:
             echo "HAS_RELEASE_KEYSTORE=false" >> "$GITHUB_ENV"
           fi
 
-      - name: Extract app version metadata
+      - name: Extract and auto-increment app version metadata
         id: version
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          VERSION_NAME=$(grep -m1 'versionName' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')
-          VERSION_CODE=$(grep -m1 'versionCode' app/build.gradle.kts | sed -E 's/[^0-9]//g')
+          eval "$(python3 - <<'PY'
+          import json, os, re, subprocess, urllib.request
+
+          with open("app/build.gradle.kts", "r", encoding="utf-8") as f:
+              gradle = f.read()
+
+          name_m = re.search(r'versionName\s*=.*"([^"]+)"', gradle)
+          code_m = re.search(r'versionCode\s*=.*?(\d+)\s*$', gradle, re.M)
+          base_name = name_m.group(1) if name_m else "1.2.1"
+          base_code = int(code_m.group(1)) if code_m else 3
+
+          parts = base_name.split(".")
+          major_minor = ".".join(parts[:2]) if len(parts) >= 2 else "1.2"
+          base_patch = int(re.match(r"\d+", parts[2]).group(0)) if len(parts) >= 3 and re.match(r"\d+", parts[2]) else 0
+
+          existing_tags = set()
+          try:
+              out = subprocess.check_output(["git", "tag", "-l", "v*"], text=True)
+              for line in out.splitlines():
+                  t = line.strip()
+                  if t:
+                      existing_tags.add(t.lstrip("vV"))
+          except Exception:
+              pass
+
+          repo = os.environ.get("GITHUB_REPOSITORY", "")
+          api_url = os.environ.get("GITHUB_API_URL", "https://api.github.com")
+          token = os.environ.get("GITHUB_TOKEN", "")
+          if repo:
+              try:
+                  req = urllib.request.Request(
+                      f"{api_url}/repos/{repo}/releases?per_page=30",
+                      headers={
+                          "Accept": "application/vnd.github+json",
+                          "User-Agent": "Lixdora-CI",
+                          **({"Authorization": f"Bearer {token}"} if token else {}),
+                      },
+                  )
+                  with urllib.request.urlopen(req, timeout=10) as resp:
+                      releases = json.loads(resp.read().decode("utf-8"))
+                      for rel in releases:
+                          tag = str(rel.get("tag_name", "")).strip().lstrip("vV")
+                          if tag:
+                              existing_tags.add(tag)
+              except Exception:
+                  pass
+
+          final_name = base_name
+          if base_name in existing_tags:
+              max_patch = base_patch
+              prefix = f"{major_minor}."
+              for tag in existing_tags:
+                  if tag.startswith(prefix):
+                      rest = tag[len(prefix):]
+                      m = re.match(r"^(\d+)", rest)
+                      if m:
+                          max_patch = max(max_patch, int(m.group(1)))
+              final_name = f"{major_minor}.{max_patch + 1}"
+
+          print(f'VERSION_NAME="{final_name}"')
+          print(f'VERSION_CODE="{base_code}"')
+          PY
+          )"
           echo "name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
           echo "code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
           echo "tag=v$VERSION_NAME" >> "$GITHUB_OUTPUT"
@@ -99,12 +164,17 @@ jobs:
             ${{ runner.os }}-robolectric-m2-
 
       - name: Run unit tests
+        env:
+          LIXDORA_VERSION_NAME: ${{ steps.version.outputs.name }}
+          LIXDORA_VERSION_CODE: ${{ steps.version.outputs.code }}
         run: $GRADLE_CMD :app:testDebugUnitTest --no-daemon
 
       - name: Build signed APK
         env:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          LIXDORA_VERSION_NAME: ${{ steps.version.outputs.name }}
+          LIXDORA_VERSION_CODE: ${{ steps.version.outputs.code }}
           LIXDORA_UPDATE_URL: "https://api.github.com/repos/${{ github.repository }}/releases/latest"
         run: |
           $GRADLE_CMD :app:assembleDebug --no-daemon
