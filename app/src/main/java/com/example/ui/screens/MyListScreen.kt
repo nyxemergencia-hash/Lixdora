@@ -48,7 +48,6 @@ import com.example.ui.theme.TextSecondary
 @Composable
 fun MyListScreen(
     watchlistState: UiState<List<LocalWatchlistEntry>>,
-    isGuestMode: Boolean,
     onExploreClick: () -> Unit,
     onOpenDetail: (slug: String, contentType: String) -> Unit
 ) {
@@ -70,13 +69,14 @@ fun MyListScreen(
                 style = MaterialTheme.typography.headlineMedium,
                 color = Color.White
             )
+            val savedCount = (watchlistState as? UiState.Success)?.data?.size ?: 0
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = DeepVioletContainer,
                 border = BorderStroke(1.dp, ElectricViolet.copy(alpha = 0.5f))
             ) {
                 Text(
-                    text = if (isGuestMode) "Local (Invitado)" else "Sincronizado",
+                    text = "$savedCount guardados",
                     style = MaterialTheme.typography.labelMedium,
                     color = SoftLavender,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)

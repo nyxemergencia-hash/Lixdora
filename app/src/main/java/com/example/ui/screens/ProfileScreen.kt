@@ -27,8 +27,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Edit
@@ -40,7 +41,6 @@ import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Subtitles
-import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -53,7 +53,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -69,21 +68,18 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
-import com.example.R
-import com.example.auth.SupabaseUser
-import com.example.model.UserProfile
+import com.example.data.local.db.LocalProfileEntity
 import com.example.ui.theme.DeepVioletContainer
 import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.NeonVioletGlow
 import com.example.ui.theme.ObsidianBlack
 import com.example.ui.theme.OrchidPink
 import com.example.ui.theme.PlumBorder
-import com.example.ui.theme.PlumElevated
 import com.example.ui.theme.PlumSurface
 import com.example.ui.theme.SoftLavender
 import com.example.ui.theme.SuccessMint
@@ -107,29 +103,22 @@ private val AVATAR_PRESETS = listOf(
 
 @Composable
 fun ProfileScreen(
-    currentUser: SupabaseUser?,
-    userProfile: UserProfile?,
-    localAvatarPath: String?,
+    activeProfile: LocalProfileEntity?,
+    localAvatarFile: File?,
+    watchlistCount: Int,
+    historyCount: Int,
     isSavingProfile: Boolean,
-    isAuthenticating: Boolean,
-    authError: String?,
     preferredAudio: String,
     onPreferredAudioChange: (String) -> Unit,
     onSaveProfile: (displayName: String, selectedPhotoToken: String?, pickedImageUri: Uri?) -> Unit,
-    onGoogleSignIn: () -> Unit,
-    onClearAuthError: () -> Unit,
-    onExitSession: () -> Unit
+    onOpenBackup: () -> Unit
 ) {
     val context = LocalContext.current
+
     var isEditingProfile by remember { mutableStateOf(false) }
 
-    val activeDisplayName = userProfile?.displayName?.takeIf { it.isNotBlank() }
-        ?: currentUser?.displayName?.takeIf { it.isNotBlank() }
-        ?: currentUser?.email?.substringBefore("@")
-        ?: "Modo Invitado"
-
-    val activePhotoToken = userProfile?.photoUrl?.takeIf { it.isNotBlank() }
-        ?: currentUser?.avatarUrl
+    val activeDisplayName = activeProfile?.displayName?.takeIf { it.isNotBlank() } ?: "Mi Perfil"
+    val activePhotoToken = activeProfile?.avatarToken
 
     var draftName by remember(activeDisplayName) { mutableStateOf(activeDisplayName) }
     var draftPhotoToken by remember(activePhotoToken) { mutableStateOf(activePhotoToken) }
@@ -163,13 +152,13 @@ fun ProfileScreen(
     ) {
         Spacer(modifier = Modifier.height(10.dp))
         Text(
-            text = "Perfil y ajustes",
+            text = "Perfil y configuración",
             style = MaterialTheme.typography.headlineMedium,
             color = Color.White
         )
         Spacer(modifier = Modifier.height(18.dp))
 
-        // Main Profile Header Card
+        // Tarjeta principal del perfil local
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(18.dp),
@@ -181,35 +170,32 @@ fun ProfileScreen(
                     Box(
                         modifier = Modifier
                             .size(64.dp)
-                            .clickable(enabled = currentUser != null) {
+                            .clickable(enabled = activeProfile != null) {
                                 isEditingProfile = !isEditingProfile
                             }
                     ) {
                         ProfileAvatarView(
                             displayName = activeDisplayName,
                             photoToken = if (isEditingProfile) draftPhotoToken else activePhotoToken,
-                            localAvatarPath = localAvatarPath,
+                            localAvatarFile = localAvatarFile,
                             previewUri = if (isEditingProfile) draftPickedUri else null,
-                            isGuest = currentUser == null,
                             size = 64.dp
                         )
-                        if (currentUser != null) {
-                            Surface(
-                                modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .size(22.dp),
-                                shape = CircleShape,
-                                color = ElectricViolet,
-                                border = BorderStroke(1.5.dp, ObsidianBlack)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.CameraAlt,
-                                        contentDescription = "Cambiar foto",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(12.dp)
-                                    )
-                                }
+                        Surface(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .size(22.dp),
+                            shape = CircleShape,
+                            color = ElectricViolet,
+                            border = BorderStroke(1.5.dp, ObsidianBlack)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CameraAlt,
+                                    contentDescription = "Cambiar foto",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(12.dp)
+                                )
                             }
                         }
                     }
@@ -220,49 +206,47 @@ fun ProfileScreen(
                         Text(
                             text = activeDisplayName,
                             style = MaterialTheme.typography.titleLarge,
-                            color = Color.White
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = currentUser?.email?.takeIf { it.isNotBlank() }
-                                ?: stringResource(R.string.guest_note),
+                            text = "Perfil local permanente • Sin cuentas externas",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary
                         )
                     }
 
-                    if (currentUser != null) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = DeepVioletContainer,
-                            border = BorderStroke(1.dp, ElectricViolet.copy(alpha = 0.6f)),
-                            modifier = Modifier
-                                .clickable { isEditingProfile = !isEditingProfile }
-                                .testTag("profile_edit_toggle_button")
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = DeepVioletContainer,
+                        border = BorderStroke(1.dp, ElectricViolet.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .clickable { isEditingProfile = !isEditingProfile }
+                            .testTag("profile_edit_toggle_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Edit,
-                                    contentDescription = "Editar perfil",
-                                    tint = SoftLavender,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = if (isEditingProfile) "Cerrar" else "Editar",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = SoftLavender
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.Rounded.Edit,
+                                contentDescription = "Editar perfil",
+                                tint = SoftLavender,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = if (isEditingProfile) "Cerrar" else "Editar",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = SoftLavender
+                            )
                         }
                     }
                 }
 
-                // Google User Custom Name & Photo Editor
-                AnimatedVisibility(visible = currentUser != null && isEditingProfile) {
+                AnimatedVisibility(visible = isEditingProfile) {
                     Column(modifier = Modifier.padding(top = 16.dp)) {
                         OutlinedTextField(
                             value = draftName,
@@ -288,7 +272,7 @@ fun ProfileScreen(
                         Spacer(modifier = Modifier.height(12.dp))
 
                         Text(
-                            text = "Foto de perfil",
+                            text = "Fotografía de perfil",
                             style = MaterialTheme.typography.labelLarge,
                             color = SoftLavender
                         )
@@ -372,30 +356,17 @@ fun ProfileScreen(
                             }
                         }
 
-                        val googleAvatar = currentUser?.avatarUrl
-                        if (!googleAvatar.isNullOrBlank()) {
-                            TextButton(
-                                onClick = {
-                                    draftPickedUri = null
-                                    draftPhotoToken = googleAvatar
-                                },
-                                modifier = Modifier.align(Alignment.End)
-                            ) {
-                                Text("Restaurar foto de Google", color = NeonVioletGlow)
-                            }
-                        } else {
-                            Spacer(modifier = Modifier.height(10.dp))
-                        }
+                        Spacer(modifier = Modifier.height(12.dp))
 
                         Button(
                             onClick = {
                                 val clean = draftName.trim()
-                                if (clean.isNotEmpty()) {
+                                if (clean.length >= 2) {
                                     onSaveProfile(clean, draftPhotoToken, draftPickedUri)
                                     isEditingProfile = false
                                 }
                             },
-                            enabled = !isSavingProfile && draftName.trim().isNotEmpty(),
+                            enabled = !isSavingProfile && draftName.trim().length >= 2,
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = ElectricViolet,
@@ -423,62 +394,9 @@ fun ProfileScreen(
             }
         }
 
-        if (currentUser == null) {
-            Spacer(modifier = Modifier.height(14.dp))
-            if (!authError.isNullOrBlank()) {
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 10.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f))
-                ) {
-                    Text(
-                        text = authError,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.padding(12.dp)
-                    )
-                }
-            }
-            Button(
-                onClick = {
-                    onClearAuthError()
-                    onGoogleSignIn()
-                },
-                enabled = !isAuthenticating,
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp)
-                    .testTag("profile_link_google_button")
-            ) {
-                if (isAuthenticating) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(20.dp),
-                        color = Color.White,
-                        strokeWidth = 2.dp
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Conectando con Google…")
-                } else {
-                    Icon(Icons.Rounded.VerifiedUser, contentDescription = null)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(stringResource(R.string.link_google_account))
-                }
-            }
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = "Al continuar con Google podrás personalizar tu nombre, foto de perfil y mantener tu sesión activa.",
-                style = MaterialTheme.typography.labelSmall,
-                color = TextSecondary
-            )
-        }
+        Spacer(modifier = Modifier.height(14.dp))
 
-        Spacer(modifier = Modifier.height(18.dp))
-
+        // Preferencias de reproducción
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(18.dp),
@@ -517,6 +435,62 @@ fun ProfileScreen(
                         )
                     }
                 }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // Botón especial compacto que abre la pantalla dedicada de Respaldo de datos
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onOpenBackup)
+                .testTag("profile_open_backup_button"),
+            shape = RoundedCornerShape(18.dp),
+            color = DeepVioletContainer.copy(alpha = 0.45f),
+            border = BorderStroke(1.dp, ElectricViolet.copy(alpha = 0.7f))
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    modifier = Modifier.size(42.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    color = ElectricViolet.copy(alpha = 0.24f),
+                    border = BorderStroke(1.dp, ElectricViolet.copy(alpha = 0.55f))
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Backup,
+                            contentDescription = "Respaldo de datos",
+                            tint = NeonVioletGlow,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Respaldo de datos",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color.White
+                    )
+                    Text(
+                        text = "$watchlistCount en lista • $historyCount en historial • Exportar o importar",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SoftLavender,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = "Abrir respaldos",
+                    tint = SoftLavender
+                )
             }
         }
 
@@ -607,29 +581,7 @@ fun ProfileScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(22.dp))
-
-        OutlinedButton(
-            onClick = onExitSession,
-            shape = RoundedCornerShape(14.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
-            colors = ButtonDefaults.outlinedButtonColors(
-                containerColor = PlumSurface,
-                contentColor = MaterialTheme.colorScheme.error
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(50.dp)
-                .padding(bottom = 16.dp)
-                .testTag("profile_sign_out_button")
-        ) {
-            Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null)
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = if (currentUser != null) stringResource(R.string.sign_out)
-                else "Volver a pantalla de inicio"
-            )
-        }
+        Spacer(modifier = Modifier.height(24.dp))
     }
 }
 
@@ -637,32 +589,18 @@ fun ProfileScreen(
 private fun ProfileAvatarView(
     displayName: String,
     photoToken: String?,
-    localAvatarPath: String?,
+    localAvatarFile: File?,
     previewUri: Uri?,
-    isGuest: Boolean,
     size: Dp
 ) {
     val preset = AVATAR_PRESETS.firstOrNull { it.token == photoToken }
-    val localFile = remember(localAvatarPath) {
-        localAvatarPath?.let { File(it) }?.takeIf { it.exists() }
-    }
+    val validFile = remember(localAvatarFile) { localAvatarFile?.takeIf { it.exists() } }
 
     when {
         previewUri != null -> {
             AsyncImage(
                 model = previewUri,
                 contentDescription = "Vista previa de avatar",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .size(size)
-                    .clip(CircleShape)
-            )
-        }
-
-        photoToken == "local:avatar" && localFile != null -> {
-            AsyncImage(
-                model = localFile,
-                contentDescription = "Foto de perfil personalizada",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .size(size)
@@ -687,10 +625,10 @@ private fun ProfileAvatarView(
             }
         }
 
-        !photoToken.isNullOrBlank() && photoToken.startsWith("http") -> {
+        photoToken == "local:avatar" && validFile != null -> {
             AsyncImage(
-                model = photoToken,
-                contentDescription = "Avatar de perfil",
+                model = validFile,
+                contentDescription = "Foto de perfil local",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .size(size)
@@ -698,7 +636,7 @@ private fun ProfileAvatarView(
             )
         }
 
-        !isGuest -> {
+        else -> {
             val initial = displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "L"
             Box(
                 modifier = Modifier
@@ -707,21 +645,13 @@ private fun ProfileAvatarView(
                     .background(Brush.linearGradient(listOf(ElectricViolet, DeepVioletContainer))),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = initial,
-                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-                    color = Color.White
-                )
-            }
-        }
-
-        else -> {
-            Surface(
-                modifier = Modifier.size(size),
-                shape = CircleShape,
-                color = PlumElevated
-            ) {
-                Box(contentAlignment = Alignment.Center) {
+                if (displayName.isNotBlank()) {
+                    Text(
+                        text = initial,
+                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                        color = Color.White
+                    )
+                } else {
                     Icon(
                         imageVector = Icons.Rounded.Person,
                         contentDescription = null,

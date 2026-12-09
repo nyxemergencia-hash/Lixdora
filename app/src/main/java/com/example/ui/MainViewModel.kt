@@ -4,8 +4,11 @@ import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.auth.SupabaseAuthRepository
-import com.example.data.local.GuestPreferencesStore
+import com.example.data.local.LocalProfileRepository
+import com.example.data.local.backup.BackupFormat
+import com.example.data.local.backup.ImportMode
+import com.example.data.local.backup.ParsedLixdoraBackup
+import com.example.data.local.db.LocalProfileEntity
 import com.example.data.remote.DoramasflixClient
 import com.example.model.DoramaDetail
 import com.example.model.DoramaSummary
@@ -15,7 +18,6 @@ import com.example.model.HomeFeed
 import com.example.model.LocalProgressEntry
 import com.example.model.LocalWatchlistEntry
 import com.example.model.UiState
-import com.example.model.UserProfile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -23,7 +25,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -31,9 +32,7 @@ import kotlinx.coroutines.launch
 
 class MainViewModel(
     private val client: DoramasflixClient,
-    private val guestStore: GuestPreferencesStore,
-    private val authRepo: SupabaseAuthRepository,
-    private val currentUserId: String?
+    private val profileRepo: LocalProfileRepository
 ) : ViewModel() {
 
     private val _homeState = MutableStateFlow<UiState<HomeFeed>>(UiState.Loading)
@@ -78,32 +77,28 @@ class MainViewModel(
     private val _isSavingProfile = MutableStateFlow(false)
     val isSavingProfile: StateFlow<Boolean> = _isSavingProfile.asStateFlow()
 
-    val preferredAudio: StateFlow<String> = guestStore.preferredAudio.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-        initialValue = "sub"
-    )
+    private val _isBackupBusy = MutableStateFlow(false)
+    val isBackupBusy: StateFlow<Boolean> = _isBackupBusy.asStateFlow()
 
-    val localAvatarPath: StateFlow<String?> = guestStore.observeLocalAvatar(currentUserId).stateIn(
+    private val _pendingImportPreview = MutableStateFlow<ParsedLixdoraBackup?>(null)
+    val pendingImportPreview: StateFlow<ParsedLixdoraBackup?> = _pendingImportPreview.asStateFlow()
+
+    val activeProfile: StateFlow<LocalProfileEntity?> = profileRepo.activeProfile.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
         initialValue = null
     )
 
-    val userProfile: StateFlow<UserProfile?> = authRepo.observeCachedProfile(currentUserId)
-        .catch { error ->
-            if (error is CancellationException) throw error
-            Log.w(TAG, "Error observing cached user profile", error)
-            emit(null)
-        }
+    val preferredAudio: StateFlow<String> = activeProfile
+        .map { it?.preferredAudio ?: "sub" }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-            initialValue = null
+            initialValue = "sub"
         )
 
     val watchlistState: StateFlow<UiState<List<LocalWatchlistEntry>>> =
-        guestStore.observeWatchlist(currentUserId)
+        profileRepo.watchlist
             .map<List<LocalWatchlistEntry>, UiState<List<LocalWatchlistEntry>>> { UiState.Success(it) }
             .stateIn(
                 scope = viewModelScope,
@@ -112,12 +107,21 @@ class MainViewModel(
             )
 
     val historyState: StateFlow<UiState<List<LocalProgressEntry>>> =
-        guestStore.observeHistory(currentUserId)
+        profileRepo.history
             .map<List<LocalProgressEntry>, UiState<List<LocalProgressEntry>>> { UiState.Success(it) }
             .stateIn(
                 scope = viewModelScope,
                 started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
                 initialValue = UiState.Loading
+            )
+
+    val activityLogCount: StateFlow<Int> =
+        profileRepo.activityLogs
+            .map { it.size }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = 0
             )
 
     val savedSlugs: StateFlow<Set<String>> = combine(watchlistState) { array ->
@@ -129,6 +133,7 @@ class MainViewModel(
         initialValue = emptySet()
     )
 
+    private var homeJob: Job? = null
     private var searchJob: Job? = null
     private var loadMoreExploreJob: Job? = null
     private var detailJob: Job? = null
@@ -139,19 +144,11 @@ class MainViewModel(
     init {
         loadHome(forceSpinner = true)
         loadExploreCatalog("all")
-        if (!currentUserId.isNullOrBlank()) {
-            viewModelScope.launch {
-                val migrated = runCatching { guestStore.migrateGuestDataToUser(currentUserId) }
-                    .getOrDefault(false)
-                if (migrated) {
-                    _statusBanner.value = "Tu lista de invitado se vinculó a tu cuenta Google"
-                }
-            }
-        }
     }
 
     fun loadHome(forceSpinner: Boolean = false) {
-        viewModelScope.launch {
+        homeJob?.cancel()
+        homeJob = viewModelScope.launch {
             if (forceSpinner || _homeState.value !is UiState.Success) {
                 _homeState.value = UiState.Loading
             } else {
@@ -236,6 +233,7 @@ class MainViewModel(
             runCatching {
                 client.fetchCatalogPage(filterKey = filter, page = 1, forceRefresh = forceRefresh)
             }.onSuccess { result ->
+                explorePage = result.page
                 _hasMoreExplorePages.value = result.hasNextPage
                 _exploreItems.value = UiState.Success(result.items)
             }.onFailure { err ->
@@ -379,7 +377,7 @@ class MainViewModel(
 
     fun toggleWatchlist(item: DoramaSummary) {
         viewModelScope.launch {
-            val added = guestStore.toggleWatchlist(currentUserId, item)
+            val added = profileRepo.toggleWatchlist(item)
             _statusBanner.value = if (added) "Guardado en Mi Lista" else "Quitado de Mi Lista"
         }
     }
@@ -396,8 +394,7 @@ class MainViewModel(
         durationMs: Long
     ) {
         viewModelScope.launch {
-            guestStore.saveHistory(
-                currentUserId,
+            profileRepo.saveWatchProgress(
                 LocalProgressEntry(
                     doramaSlug = doramaSlug,
                     doramaTitle = doramaTitle,
@@ -419,29 +416,14 @@ class MainViewModel(
         selectedPhotoToken: String?,
         pickedImageUri: Uri?
     ) {
-        val uid = currentUserId ?: return
         viewModelScope.launch {
             _isSavingProfile.value = true
-            var targetPhoto = selectedPhotoToken
-            if (pickedImageUri != null) {
-                val saved = guestStore.saveLocalAvatar(uid, pickedImageUri)
-                if (saved.isSuccess) {
-                    targetPhoto = "local:avatar"
-                } else {
-                    _statusBanner.value = "No se pudo guardar la imagen seleccionada"
-                    _isSavingProfile.value = false
-                    return@launch
-                }
-            } else if (selectedPhotoToken != null && selectedPhotoToken != "local:avatar") {
-                guestStore.clearLocalAvatar(uid)
-            }
-
-            authRepo.updateUserProfile(
+            profileRepo.updateProfile(
                 displayName = displayName,
-                photoToken = targetPhoto,
-                preferredAudio = preferredAudio.value
+                selectedAvatarToken = selectedPhotoToken,
+                pickedImageUri = pickedImageUri
             ).onSuccess {
-                _statusBanner.value = "Perfil actualizado"
+                _statusBanner.value = "Perfil local actualizado"
             }.onFailure { err ->
                 _statusBanner.value = err.localizedMessage ?: "Error al guardar el perfil"
             }
@@ -451,8 +433,80 @@ class MainViewModel(
 
     fun setPreferredAudio(audio: String) {
         viewModelScope.launch {
-            guestStore.setPreferredAudio(audio)
+            profileRepo.setPreferredAudio(audio)
         }
+    }
+
+    fun exportBackupToUri(uri: Uri, format: BackupFormat) {
+        viewModelScope.launch {
+            _isBackupBusy.value = true
+            profileRepo.exportBackupToUri(uri, format)
+                .onSuccess { summary ->
+                    _statusBanner.value =
+                        "Respaldo ${format.name} guardado (${summary.watchlistCount} guardados, ${summary.historyCount} en historial)"
+                }
+                .onFailure { err ->
+                    _statusBanner.value = err.localizedMessage ?: "No se pudo exportar el respaldo"
+                }
+            _isBackupBusy.value = false
+        }
+    }
+
+    fun exportBackupToDownloads(format: BackupFormat) {
+        viewModelScope.launch {
+            _isBackupBusy.value = true
+            profileRepo.exportBackupToPublicDownloads(format)
+                .onSuccess { summary ->
+                    _statusBanner.value =
+                        "Respaldo guardado en ${summary.destinationLabel}"
+                }
+                .onFailure { err ->
+                    _statusBanner.value = err.localizedMessage ?: "No se pudo guardar en Descargas"
+                }
+            _isBackupBusy.value = false
+        }
+    }
+
+    fun inspectBackupForImport(uri: Uri) {
+        viewModelScope.launch {
+            _isBackupBusy.value = true
+            profileRepo.inspectBackupUri(uri)
+                .onSuccess { parsed ->
+                    _pendingImportPreview.value = parsed
+                }
+                .onFailure { err ->
+                    _statusBanner.value = err.localizedMessage ?: "El respaldo no es válido o está dañado"
+                }
+            _isBackupBusy.value = false
+        }
+    }
+
+    fun confirmImportBackup(mode: ImportMode) {
+        val parsed = _pendingImportPreview.value ?: return
+        viewModelScope.launch {
+            _isBackupBusy.value = true
+            profileRepo.importBackup(parsed, mode)
+                .onSuccess { profile ->
+                    _pendingImportPreview.value = null
+                    _statusBanner.value = if (mode == ImportMode.REPLACE) {
+                        "Perfil restaurado: ${profile.displayName} (${profile.id.take(8)}…)"
+                    } else {
+                        "Datos del respaldo fusionados sin duplicados"
+                    }
+                }
+                .onFailure { err ->
+                    _statusBanner.value = err.localizedMessage ?: "Error al importar respaldo"
+                }
+            _isBackupBusy.value = false
+        }
+    }
+
+    fun dismissImportPreview() {
+        _pendingImportPreview.value = null
+    }
+
+    fun showMessage(message: String) {
+        _statusBanner.value = message
     }
 
     fun clearBanner() {

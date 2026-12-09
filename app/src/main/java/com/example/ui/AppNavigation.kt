@@ -36,9 +36,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -57,17 +58,19 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.example.R
-import com.example.auth.SupabaseAuthRepository
-import com.example.auth.SupabaseUser
-import com.example.data.local.GuestPreferencesStore
+import com.example.data.local.LocalProfileRepository
+import com.example.data.local.backup.ImportMode
+import com.example.data.local.backup.ParsedLixdoraBackup
 import com.example.data.remote.DoramasflixClient
-import com.example.ui.screens.AuthScreen
+import com.example.model.UiState
+import com.example.ui.screens.BackupScreen
 import com.example.ui.screens.DetailScreen
 import com.example.ui.screens.ExploreScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.MyListScreen
 import com.example.ui.screens.PlayerScreen
 import com.example.ui.screens.ProfileScreen
+import com.example.ui.screens.WelcomeScreen
 import com.example.ui.theme.DeepVioletContainer
 import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.MidnightSurface
@@ -82,6 +85,7 @@ import kotlinx.serialization.Serializable
 @Serializable data object ExploreRoute
 @Serializable data object MyListRoute
 @Serializable data object ProfileRoute
+@Serializable data object BackupRoute
 @Serializable data class DetailRoute(val slug: String, val contentType: String)
 @Serializable data class PlayerRoute(
     val doramaSlug: String,
@@ -111,22 +115,21 @@ private val TOP_TABS = listOf(
 fun LixdoraApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val guestStore = remember(context) { GuestPreferencesStore(context.applicationContext) }
-    val authRepo = remember(context) { SupabaseAuthRepository.getInstance(context.applicationContext) }
+    val profileRepo = remember(context) { LocalProfileRepository.getInstance(context.applicationContext) }
 
-    val session by authRepo.session.collectAsStateWithLifecycle()
-    val isSessionInitialized by authRepo.isSessionInitialized.collectAsStateWithLifecycle()
-    val isAuthenticating by authRepo.isAuthenticating.collectAsStateWithLifecycle()
-    val authError by authRepo.authError.collectAsStateWithLifecycle()
-    val isGuestMode by guestStore.isGuestMode.collectAsStateWithLifecycle(initialValue = false)
-
-    LaunchedEffect(session) {
-        if (session != null && isGuestMode) {
-            guestStore.setGuestMode(false)
-        }
+    LaunchedEffect(profileRepo) {
+        profileRepo.initialize()
     }
 
-    if (!isSessionInitialized) {
+    val isInitialized by profileRepo.isInitialized.collectAsStateWithLifecycle()
+    val onboardingCompleted by profileRepo.onboardingCompleted.collectAsStateWithLifecycle(initialValue = false)
+    val activeProfile by profileRepo.activeProfile.collectAsStateWithLifecycle(initialValue = null)
+
+    var isCreatingProfile by remember { mutableStateOf(false) }
+    var welcomeError by remember { mutableStateOf<String?>(null) }
+    var welcomeBackupPreview by remember { mutableStateOf<ParsedLixdoraBackup?>(null) }
+
+    if (!isInitialized) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -138,65 +141,65 @@ fun LixdoraApp() {
         return
     }
 
-    val currentUser = session?.user
-    if (currentUser == null && !isGuestMode) {
-        AuthScreen(
-            isAuthenticating = isAuthenticating,
-            errorMessage = authError,
-            onGoogleSignIn = { authRepo.startGoogleSignIn(context) },
-            onClearError = authRepo::clearError,
-            onContinueAsGuest = {
-                authRepo.clearError()
-                scope.launch { guestStore.setGuestMode(true) }
-            }
+    if (!onboardingCompleted || activeProfile == null) {
+        WelcomeScreen(
+            isCreatingProfile = isCreatingProfile,
+            pendingBackupPreview = welcomeBackupPreview,
+            welcomeError = welcomeError,
+            onCreateProfile = { requestedName ->
+                if (isCreatingProfile) return@WelcomeScreen
+                scope.launch {
+                    isCreatingProfile = true
+                    welcomeError = null
+                    runCatching { profileRepo.createInitialProfile(requestedName) }
+                        .onFailure { err ->
+                            welcomeError = err.localizedMessage ?: "No se pudo crear el perfil local"
+                        }
+                    isCreatingProfile = false
+                }
+            },
+            onSelectBackupUri = { uri ->
+                scope.launch {
+                    isCreatingProfile = true
+                    welcomeError = null
+                    profileRepo.inspectBackupUri(uri)
+                        .onSuccess { parsed -> welcomeBackupPreview = parsed }
+                        .onFailure { err ->
+                            welcomeError = err.localizedMessage ?: "El respaldo no es válido o está dañado"
+                        }
+                    isCreatingProfile = false
+                }
+            },
+            onConfirmRestoreBackup = { parsed ->
+                scope.launch {
+                    isCreatingProfile = true
+                    welcomeError = null
+                    profileRepo.importBackup(parsed, ImportMode.REPLACE)
+                        .onSuccess { welcomeBackupPreview = null }
+                        .onFailure { err ->
+                            welcomeError = err.localizedMessage ?: "No se pudo restaurar el respaldo"
+                        }
+                    isCreatingProfile = false
+                }
+            },
+            onDismissBackupPreview = { welcomeBackupPreview = null },
+            onClearError = { welcomeError = null }
         )
     } else {
-        val sessionKey = if (currentUser != null) "user_${currentUser.id}" else "guest"
-        key(sessionKey) {
-            LixdoraMainShell(
-                sessionKey = sessionKey,
-                currentUser = currentUser,
-                guestStore = guestStore,
-                authRepo = authRepo,
-                isAuthenticating = isAuthenticating,
-                authError = authError,
-                onGoogleSignIn = { authRepo.startGoogleSignIn(context) },
-                onClearAuthError = authRepo::clearError,
-                onExitSession = {
-                    scope.launch {
-                        if (currentUser != null) {
-                            authRepo.signOut()
-                        }
-                        guestStore.setGuestMode(false)
-                    }
-                }
-            )
-        }
+        LixdoraMainShell(profileRepo = profileRepo)
     }
 }
 
 @Composable
 private fun LixdoraMainShell(
-    sessionKey: String,
-    currentUser: SupabaseUser?,
-    guestStore: GuestPreferencesStore,
-    authRepo: SupabaseAuthRepository,
-    isAuthenticating: Boolean,
-    authError: String?,
-    onGoogleSignIn: () -> Unit,
-    onClearAuthError: () -> Unit,
-    onExitSession: () -> Unit
+    profileRepo: LocalProfileRepository
 ) {
-    val uid = currentUser?.id
     val viewModel: MainViewModel = viewModel(
-        key = sessionKey,
         factory = viewModelFactory {
             initializer {
                 MainViewModel(
                     client = DoramasflixClient(),
-                    guestStore = guestStore,
-                    authRepo = authRepo,
-                    currentUserId = uid
+                    profileRepo = profileRepo
                 )
             }
         }
@@ -222,9 +225,11 @@ private fun LixdoraMainShell(
     val historyState by viewModel.historyState.collectAsStateWithLifecycle()
     val savedSlugs by viewModel.savedSlugs.collectAsStateWithLifecycle()
     val preferredAudio by viewModel.preferredAudio.collectAsStateWithLifecycle()
-    val userProfile by viewModel.userProfile.collectAsStateWithLifecycle()
-    val localAvatarPath by viewModel.localAvatarPath.collectAsStateWithLifecycle()
+    val activeProfile by viewModel.activeProfile.collectAsStateWithLifecycle()
+    val activityLogCount by viewModel.activityLogCount.collectAsStateWithLifecycle()
     val isSavingProfile by viewModel.isSavingProfile.collectAsStateWithLifecycle()
+    val isBackupBusy by viewModel.isBackupBusy.collectAsStateWithLifecycle()
+    val pendingImportPreview by viewModel.pendingImportPreview.collectAsStateWithLifecycle()
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -237,7 +242,9 @@ private fun LixdoraMainShell(
     }
 
     val showChrome = currentDestination?.let { dest ->
-        !dest.hasRoute<DetailRoute>() && !dest.hasRoute<PlayerRoute>()
+        !dest.hasRoute<DetailRoute>() &&
+            !dest.hasRoute<PlayerRoute>() &&
+            !dest.hasRoute<BackupRoute>()
     } ?: true
 
     BoxWithConstraints(
@@ -270,41 +277,41 @@ private fun LixdoraMainShell(
                             containerColor = MidnightSurface,
                             tonalElevation = 0.dp
                         ) {
-                        TOP_TABS.forEach { tab ->
-                            val selected = currentDestination?.hasRoute(tab.route::class) == true
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = {
-                                    navController.navigate(tab.route) {
-                                        popUpTo(navController.graph.findStartDestination().id) {
-                                            saveState = true
+                            TOP_TABS.forEach { tab ->
+                                val selected = currentDestination?.hasRoute(tab.route::class) == true
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = {
+                                        navController.navigate(tab.route) {
+                                            popUpTo(navController.graph.findStartDestination().id) {
+                                                saveState = true
+                                            }
+                                            launchSingleTop = true
+                                            restoreState = true
                                         }
-                                        launchSingleTop = true
-                                        restoreState = true
-                                    }
-                                },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                        contentDescription = stringResource(tab.labelRes)
+                                    },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                            contentDescription = stringResource(tab.labelRes)
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            text = stringResource(tab.labelRes),
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = SoftLavender,
+                                        selectedTextColor = SoftLavender,
+                                        indicatorColor = DeepVioletContainer,
+                                        unselectedIconColor = TextSecondary,
+                                        unselectedTextColor = TextSecondary
                                     )
-                                },
-                                label = {
-                                    Text(
-                                        text = stringResource(tab.labelRes),
-                                        style = MaterialTheme.typography.labelSmall
-                                    )
-                                },
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = SoftLavender,
-                                    selectedTextColor = SoftLavender,
-                                    indicatorColor = DeepVioletContainer,
-                                    unselectedIconColor = TextSecondary,
-                                    unselectedTextColor = TextSecondary
                                 )
-                            )
+                            }
                         }
-                    }
                     }
                 }
             }
@@ -406,7 +413,6 @@ private fun LixdoraMainShell(
                         composable<MyListRoute> {
                             MyListScreen(
                                 watchlistState = watchlistState,
-                                isGuestMode = currentUser == null,
                                 onExploreClick = {
                                     navController.navigate(ExploreRoute) {
                                         popUpTo(navController.graph.findStartDestination().id) {
@@ -423,19 +429,47 @@ private fun LixdoraMainShell(
                         }
 
                         composable<ProfileRoute> {
+                            val localAvatarFile = remember(activeProfile?.id, activeProfile?.updatedAtEpochMs) {
+                                profileRepo.getAvatarFile(activeProfile?.id)
+                            }
+                            val watchlistCount = (watchlistState as? UiState.Success)?.data?.size ?: 0
+                            val historyCount = (historyState as? UiState.Success)?.data?.size ?: 0
+
                             ProfileScreen(
-                                currentUser = currentUser,
-                                userProfile = userProfile,
-                                localAvatarPath = localAvatarPath,
+                                activeProfile = activeProfile,
+                                localAvatarFile = localAvatarFile,
+                                watchlistCount = watchlistCount,
+                                historyCount = historyCount,
                                 isSavingProfile = isSavingProfile,
-                                isAuthenticating = isAuthenticating,
-                                authError = authError,
                                 preferredAudio = preferredAudio,
                                 onPreferredAudioChange = viewModel::setPreferredAudio,
                                 onSaveProfile = viewModel::updateProfile,
-                                onGoogleSignIn = onGoogleSignIn,
-                                onClearAuthError = onClearAuthError,
-                                onExitSession = onExitSession
+                                onOpenBackup = {
+                                    navController.navigate(BackupRoute) {
+                                        launchSingleTop = true
+                                    }
+                                }
+                            )
+                        }
+
+                        composable<BackupRoute> {
+                            val watchlistCount = (watchlistState as? UiState.Success)?.data?.size ?: 0
+                            val historyCount = (historyState as? UiState.Success)?.data?.size ?: 0
+
+                            BackupScreen(
+                                activeProfile = activeProfile,
+                                watchlistCount = watchlistCount,
+                                historyCount = historyCount,
+                                activityLogCount = activityLogCount,
+                                isBackupBusy = isBackupBusy,
+                                pendingImportPreview = pendingImportPreview,
+                                onBack = { navController.popBackStack() },
+                                onExportToUri = viewModel::exportBackupToUri,
+                                onExportToDownloads = viewModel::exportBackupToDownloads,
+                                onSelectBackupForImport = viewModel::inspectBackupForImport,
+                                onConfirmImportBackup = viewModel::confirmImportBackup,
+                                onDismissImportPreview = viewModel::dismissImportPreview,
+                                onShowMessage = viewModel::showMessage
                             )
                         }
 

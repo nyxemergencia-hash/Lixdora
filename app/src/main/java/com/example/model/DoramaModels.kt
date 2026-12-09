@@ -64,6 +64,7 @@ data class EpisodePlaybackData(
 
 data class HomeFeed(
     val featured: List<DoramaSummary>,
+    val topTenDoramas: List<DoramaSummary> = emptyList(),
     val recentEpisodes: List<EpisodeItem>,
     val popularDoramas: List<DoramaSummary>,
     val movies: List<DoramaSummary>

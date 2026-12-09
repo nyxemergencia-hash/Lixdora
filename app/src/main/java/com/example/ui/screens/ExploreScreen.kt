@@ -105,20 +105,41 @@ fun ExploreScreen(
             .padding(horizontal = 16.dp)
     ) {
         Spacer(modifier = Modifier.height(10.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = Modifier
-                    .width(4.dp)
-                    .height(24.dp)
-                    .clip(CircleShape)
-                    .background(Brush.verticalGradient(listOf(OrchidPink, ElectricViolet)))
-            )
-            Spacer(modifier = Modifier.width(10.dp))
-            Text(
-                text = "Explorar catálogo",
-                style = MaterialTheme.typography.headlineMedium,
-                color = Color.White
-            )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .width(4.dp)
+                        .height(24.dp)
+                        .clip(CircleShape)
+                        .background(Brush.verticalGradient(listOf(OrchidPink, ElectricViolet)))
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    text = "Explorar catálogo",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = Color.White
+                )
+            }
+            val loadedCount = (itemsState as? UiState.Success)?.data?.size ?: 0
+            if (loadedCount > 0) {
+                androidx.compose.material3.Surface(
+                    shape = CircleShape,
+                    color = DeepVioletContainer,
+                    border = BorderStroke(1.dp, ElectricViolet.copy(alpha = 0.55f))
+                ) {
+                    Text(
+                        text = "$loadedCount títulos",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SoftLavender,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
         }
         Spacer(modifier = Modifier.height(12.dp))
 
@@ -225,7 +246,9 @@ fun ExploreScreen(
                 }
 
                 is UiState.Success -> {
-                    val items = itemsState.data
+                    val items = remember(itemsState.data) {
+                        itemsState.data.distinctBy { "${it.contentType}_${it.slug}" }
+                    }
                     if (items.isEmpty()) {
                         Text(
                             text = if (query.isNotBlank()) {
@@ -244,7 +267,7 @@ fun ExploreScreen(
                                 if (!hasMorePages || isLoadingMore) false
                                 else {
                                     val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                                    lastVisible >= (items.size - 6).coerceAtLeast(0)
+                                    lastVisible >= (items.size - 8).coerceAtLeast(0)
                                 }
                             }
                         }
@@ -264,7 +287,7 @@ fun ExploreScreen(
                         ) {
                             items(
                                 items = items,
-                                key = { "${it.contentType}_${it.slug}" },
+                                key = { "explore_${it.contentType}_${it.slug}" },
                                 contentType = { "poster" }
                             ) { item ->
                                 PosterCard(

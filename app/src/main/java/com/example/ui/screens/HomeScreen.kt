@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -21,17 +22,20 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Whatshot
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -43,10 +47,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -57,9 +61,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.R
@@ -77,6 +85,8 @@ import com.example.ui.theme.PlumBorder
 import com.example.ui.theme.PlumSurface
 import com.example.ui.theme.SoftLavender
 import com.example.ui.theme.TextSecondary
+
+private val STRIP_EP_SUFFIX_REGEX = Regex("""-\d+x\d+$""")
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -155,14 +165,32 @@ fun HomeScreen(
 
             is UiState.Success -> {
                 val feed = homeState.data
-                val history = (historyState as? UiState.Success)?.data.orEmpty()
+                val rawHistory = (historyState as? UiState.Success)?.data.orEmpty()
+                val history = remember(rawHistory) { rawHistory.distinctBy { it.doramaSlug } }
+                val uniqueTopTen = remember(feed.topTenDoramas, feed.popularDoramas) {
+                    (feed.topTenDoramas.ifEmpty { feed.popularDoramas })
+                        .distinctBy { it.slug }
+                        .take(10)
+                }
+                val uniqueRecentEpisodes = remember(feed.recentEpisodes) {
+                    feed.recentEpisodes.distinctBy { it.slug }
+                }
+                val uniqueDoramas = remember(feed.popularDoramas) {
+                    feed.popularDoramas.distinctBy { it.slug }
+                }
+                val uniqueMovies = remember(feed.movies) {
+                    feed.movies.distinctBy { it.slug }
+                }
+                val doramaGridRows = remember(uniqueDoramas) {
+                    uniqueDoramas.chunked(3)
+                }
 
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = 28.dp)
                 ) {
                     if (feed.featured.isNotEmpty()) {
-                        item(key = "hero_carousel") {
+                        item(key = "hero_carousel", contentType = "hero") {
                             HeroCarousel(
                                 items = feed.featured,
                                 savedSlugs = savedSlugs,
@@ -173,13 +201,17 @@ fun HomeScreen(
                     }
 
                     if (history.isNotEmpty()) {
-                        item(key = "continue_watching") {
+                        item(key = "continue_watching", contentType = "continue_row") {
                             SectionTitle(text = stringResource(R.string.section_continue))
                             LazyRow(
                                 contentPadding = PaddingValues(horizontal = 16.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                items(history, key = { it.doramaSlug }) { entry ->
+                                items(
+                                    items = history,
+                                    key = { "hist_${it.doramaSlug}" },
+                                    contentType = { "continue_card" }
+                                ) { entry ->
                                     ContinueWatchingCard(
                                         entry = entry,
                                         onClick = {
@@ -199,15 +231,45 @@ fun HomeScreen(
                         }
                     }
 
-                    if (feed.recentEpisodes.isNotEmpty()) {
-                        item(key = "recent_episodes") {
+                    if (uniqueTopTen.isNotEmpty()) {
+                        item(key = "top_ten_doramas", contentType = "top_ten_row") {
+                            SectionTitle(
+                                text = "Top 10 Doramas más vistos",
+                                badgeText = "TOP 1-10",
+                                showHotIcon = true
+                            )
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                itemsIndexed(
+                                    items = uniqueTopTen,
+                                    key = { _, item -> "top10_${item.slug}" },
+                                    contentType = { _, _ -> "top10_card" }
+                                ) { index, item ->
+                                    TopRankedPosterCard(
+                                        rank = index + 1,
+                                        item = item,
+                                        onClick = { onOpenDetail(item.slug, item.contentType) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (uniqueRecentEpisodes.isNotEmpty()) {
+                        item(key = "recent_episodes", contentType = "episodes_row") {
                             SectionTitle(text = stringResource(R.string.section_recent_episodes))
                             LazyRow(
                                 contentPadding = PaddingValues(horizontal = 16.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                items(feed.recentEpisodes, key = { it.slug }) { ep ->
-                                    val doramaSlug = ep.slug.replace(Regex("""-\d+x\d+$"""), "")
+                                items(
+                                    items = uniqueRecentEpisodes,
+                                    key = { "ep_${it.slug}" },
+                                    contentType = { "episode_card" }
+                                ) { ep ->
+                                    val doramaSlug = ep.slug.replace(STRIP_EP_SUFFIX_REGEX, "")
                                     EpisodeHighlightCard(
                                         episode = ep,
                                         onClick = {
@@ -227,14 +289,22 @@ fun HomeScreen(
                         }
                     }
 
-                    if (feed.popularDoramas.isNotEmpty()) {
-                        item(key = "popular_doramas") {
-                            SectionTitle(text = stringResource(R.string.section_doramas))
+                    if (uniqueDoramas.isNotEmpty()) {
+                        item(key = "popular_doramas", contentType = "doramas_row") {
+                            SectionTitle(
+                                text = stringResource(R.string.section_doramas),
+                                actionLabel = "Explorar",
+                                onActionClick = onSearchClick
+                            )
                             LazyRow(
                                 contentPadding = PaddingValues(horizontal = 16.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                items(feed.popularDoramas, key = { it.slug }) { item ->
+                                items(
+                                    items = uniqueDoramas.take(18),
+                                    key = { "pop_${it.slug}" },
+                                    contentType = { "poster_card" }
+                                ) { item ->
                                     PosterCard(
                                         item = item,
                                         onClick = { onOpenDetail(item.slug, item.contentType) }
@@ -244,17 +314,82 @@ fun HomeScreen(
                         }
                     }
 
-                    if (feed.movies.isNotEmpty()) {
-                        item(key = "movies_row") {
+                    if (uniqueMovies.isNotEmpty()) {
+                        item(key = "movies_row", contentType = "movies_row") {
                             SectionTitle(text = stringResource(R.string.section_movies))
                             LazyRow(
                                 contentPadding = PaddingValues(horizontal = 16.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                items(feed.movies, key = { it.slug }) { item ->
+                                items(
+                                    items = uniqueMovies,
+                                    key = { "mov_${it.slug}" },
+                                    contentType = { "poster_card" }
+                                ) { item ->
                                     PosterCard(
                                         item = item,
                                         onClick = { onOpenDetail(item.slug, item.contentType) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (doramaGridRows.isNotEmpty()) {
+                        item(key = "all_doramas_header", contentType = "section_header") {
+                            SectionTitle(
+                                text = "Todos los doramas (${uniqueDoramas.size})",
+                                actionLabel = "Ver más",
+                                onActionClick = onSearchClick
+                            )
+                        }
+
+                        itemsIndexed(
+                            items = doramaGridRows,
+                            key = { rowIndex, row ->
+                                "grid_${rowIndex}_${row.firstOrNull()?.slug.orEmpty()}"
+                            },
+                            contentType = { _, _ -> "dorama_grid_row" }
+                        ) { _, row ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                row.forEach { item ->
+                                    PosterCard(
+                                        item = item,
+                                        onClick = { onOpenDetail(item.slug, item.contentType) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                repeat(3 - row.size) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+
+                        item(key = "home_explore_footer", contentType = "footer_cta") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                OutlinedButton(
+                                    onClick = onSearchClick,
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(1.dp, ElectricViolet.copy(alpha = 0.7f)),
+                                    modifier = Modifier.testTag("home_open_full_catalog_button")
+                                ) {
+                                    Text("Abrir catálogo completo en Explorar", color = SoftLavender)
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                        contentDescription = null,
+                                        tint = SoftLavender,
+                                        modifier = Modifier.size(16.dp)
                                     )
                                 }
                             }
@@ -369,16 +504,21 @@ private fun HeroCarousel(
         ) { page ->
             val item = items[page]
             val isSaved = savedSlugs.contains(item.slug)
+            val heroUrl = item.backdropUrl.ifBlank { item.posterUrl }
+            val imageRequest = remember(heroUrl) {
+                ImageRequest.Builder(context)
+                    .data(heroUrl)
+                    .crossfade(true)
+                    .build()
+            }
+
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .clickable { onOpenDetail(item.slug, item.contentType) }
             ) {
                 AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(item.backdropUrl.ifBlank { item.posterUrl })
-                        .crossfade(true)
-                        .build(),
+                    model = imageRequest,
                     contentDescription = item.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -491,23 +631,173 @@ private fun HeroCarousel(
 }
 
 @Composable
-private fun SectionTitle(text: String) {
+private fun SectionTitle(
+    text: String,
+    badgeText: String? = null,
+    showHotIcon: Boolean = false,
+    actionLabel: String? = null,
+    onActionClick: (() -> Unit)? = null
+) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 22.dp, bottom = 12.dp)
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 12.dp, top = 22.dp, bottom = 12.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.weight(1f)
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(4.dp)
+                    .height(20.dp)
+                    .clip(CircleShape)
+                    .background(Brush.verticalGradient(listOf(OrchidPink, ElectricViolet)))
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Text(
+                text = text,
+                style = MaterialTheme.typography.titleLarge,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!badgeText.isNullOrBlank()) {
+                Spacer(modifier = Modifier.width(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = DeepVioletContainer,
+                    border = BorderStroke(1.dp, ElectricViolet.copy(alpha = 0.7f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (showHotIcon) {
+                            Icon(
+                                imageVector = Icons.Rounded.Whatshot,
+                                contentDescription = null,
+                                tint = OrchidPink,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Spacer(modifier = Modifier.width(3.dp))
+                        }
+                        Text(
+                            text = badgeText,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = SoftLavender
+                        )
+                    }
+                }
+            }
+        }
+
+        if (!actionLabel.isNullOrBlank() && onActionClick != null) {
+            TextButton(onClick = onActionClick) {
+                Text(
+                    text = actionLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = NeonVioletGlow
+                )
+                Spacer(modifier = Modifier.width(3.dp))
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                    contentDescription = null,
+                    tint = NeonVioletGlow,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TopRankedPosterCard(
+    rank: Int,
+    item: DoramaSummary,
+    onClick: () -> Unit
+) {
+    val context = LocalContext.current
+    val imageRequest = remember(item.posterUrl) {
+        ImageRequest.Builder(context)
+            .data(item.posterUrl)
+            .size(260, 390)
+            .crossfade(true)
+            .build()
+    }
+
+    Column(
+        modifier = Modifier
+            .width(146.dp)
+            .clickable(onClick = onClick)
+            .testTag("top10_${rank}_${item.slug}")
     ) {
         Box(
             modifier = Modifier
-                .width(4.dp)
-                .height(20.dp)
-                .clip(CircleShape)
-                .background(Brush.verticalGradient(listOf(OrchidPink, ElectricViolet)))
-        )
-        Spacer(modifier = Modifier.width(10.dp))
+                .fillMaxWidth()
+                .height(194.dp)
+        ) {
+            // Rank number behind/overlapping bottom-left corner of poster
+            Text(
+                text = "$rank",
+                style = TextStyle(
+                    fontSize = if (rank >= 10) 44.sp else 54.sp,
+                    fontWeight = FontWeight.Black,
+                    brush = Brush.verticalGradient(
+                        listOf(OrchidPink, ElectricViolet, DeepVioletContainer)
+                    )
+                ),
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .offset(x = (-2).dp, y = 4.dp)
+            )
+
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .width(120.dp)
+                    .aspectRatio(2f / 3f),
+                shape = RoundedCornerShape(14.dp),
+                color = PlumSurface,
+                border = BorderStroke(
+                    width = if (rank <= 3) 1.5.dp else 1.dp,
+                    color = if (rank <= 3) ElectricViolet else PlumBorder.copy(alpha = 0.75f)
+                )
+            ) {
+                Box {
+                    AsyncImage(
+                        model = imageRequest,
+                        contentDescription = "#$rank ${item.title}",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(6.dp),
+                        shape = RoundedCornerShape(7.dp),
+                        color = if (rank <= 3) ElectricViolet else ObsidianBlack.copy(alpha = 0.82f)
+                    ) {
+                        Text(
+                            text = "#$rank",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = text,
-            style = MaterialTheme.typography.titleLarge,
-            color = Color.White
+            text = item.title,
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+            color = Color.White,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -518,6 +808,13 @@ private fun ContinueWatchingCard(
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
+    val imageRequest = remember(entry.posterUrl) {
+        ImageRequest.Builder(context)
+            .data(entry.posterUrl)
+            .size(380, 214)
+            .crossfade(true)
+            .build()
+    }
     val progress = if (entry.durationMs > 0L) {
         (entry.positionMs.toFloat() / entry.durationMs.toFloat()).coerceIn(0.05f, 1f)
     } else {
@@ -540,11 +837,7 @@ private fun ContinueWatchingCard(
                     .height(110.dp)
             ) {
                 AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(entry.posterUrl)
-                        .size(400, 225)
-                        .crossfade(true)
-                        .build(),
+                    model = imageRequest,
                     contentDescription = entry.doramaTitle,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -604,6 +897,14 @@ private fun EpisodeHighlightCard(
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
+    val imageRequest = remember(episode.stillUrl) {
+        ImageRequest.Builder(context)
+            .data(episode.stillUrl)
+            .size(360, 202)
+            .crossfade(true)
+            .build()
+    }
+
     Surface(
         modifier = Modifier
             .width(184.dp)
@@ -620,11 +921,7 @@ private fun EpisodeHighlightCard(
                     .height(104.dp)
             ) {
                 AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(episode.stillUrl)
-                        .size(400, 225)
-                        .crossfade(true)
-                        .build(),
+                    model = imageRequest,
                     contentDescription = episode.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -672,6 +969,14 @@ fun PosterCard(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val imageRequest = remember(item.posterUrl) {
+        ImageRequest.Builder(context)
+            .data(item.posterUrl)
+            .size(240, 360)
+            .crossfade(true)
+            .build()
+    }
+
     Column(
         modifier = modifier
             .width(126.dp)
@@ -688,11 +993,7 @@ fun PosterCard(
         ) {
             Box {
                 AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(item.posterUrl)
-                        .size(300, 450)
-                        .crossfade(true)
-                        .build(),
+                    model = imageRequest,
                     contentDescription = item.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()

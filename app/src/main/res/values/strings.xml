@@ -1,9 +1,8 @@
 <resources>
     <string name="app_name">Lixdora</string>
     <string name="welcome_tagline">Tus doramas favoritos en Sub Español, sin anuncios y en un solo lugar.</string>
-    <string name="sign_in_google">Continuar con Google</string>
-    <string name="continue_as_guest">Continuar como invitado</string>
-    <string name="guest_note">Modo invitado activo: tu lista se guarda en este dispositivo</string>
+    <string name="create_local_profile">Crear mi perfil</string>
+    <string name="local_profile_note">Perfil local guardado en tu dispositivo</string>
     <string name="nav_home">Inicio</string>
     <string name="nav_search">Explorar</string>
     <string name="nav_mylist">Mi Lista</string>
@@ -22,7 +21,6 @@
     <string name="empty_list_title">Tu lista está vacía</string>
     <string name="empty_list_subtitle">Guarda tus doramas favoritos para acceder rápido desde aquí.</string>
     <string name="retry">Reintentar</string>
-    <string name="sign_out">Cerrar sesión</string>
-    <string name="link_google_account">Vincular cuenta Google</string>
+    <string name="data_backup_title">Respaldo de datos</string>
     <string name="ad_free_badge">Sin anuncios</string>
 </resources>
