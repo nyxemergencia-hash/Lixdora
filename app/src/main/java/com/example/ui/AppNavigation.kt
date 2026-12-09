@@ -456,6 +456,7 @@ private fun LixdoraMainShell(
                                 preferredAudio = preferredAudio,
                                 isCheckingUpdate = isCheckingUpdate,
                                 updateCheckNotice = updateCheckNotice,
+                                releasesPageUrl = viewModel.releasesPageUrl,
                                 onPreferredAudioChange = viewModel::setPreferredAudio,
                                 onSaveProfile = viewModel::updateProfile,
                                 onOpenBackup = {

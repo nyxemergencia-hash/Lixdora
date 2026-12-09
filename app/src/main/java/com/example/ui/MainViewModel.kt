@@ -605,6 +605,9 @@ class MainViewModel(
         _pendingImportPreview.value = null
     }
 
+    val releasesPageUrl: String?
+        get() = AppUpdateManager.deriveWebReleasesUrl()
+
     fun checkForUpdates(manual: Boolean = true) {
         if (_isCheckingUpdate.value) return
         viewModelScope.launch {
@@ -626,7 +629,7 @@ class MainViewModel(
                 }
                 is UpdateCheckResult.Failed -> {
                     if (manual) {
-                        _updateCheckNotice.value = "No se pudo consultar actualizaciones (${res.message})."
+                        _updateCheckNotice.value = res.message
                     }
                 }
             }

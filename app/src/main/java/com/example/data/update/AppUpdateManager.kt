@@ -29,6 +29,14 @@ sealed interface UpdateCheckResult {
 object AppUpdateManager {
 
     private val BUILD_NUMBER_REGEX = Regex("""Build\s+(\d+)""", RegexOption.IGNORE_CASE)
+    private val GITHUB_API_REPO_REGEX = Regex(
+        """^https?://api\.github\.com/repos/([^/]+)/([^/]+)/releases(?:/latest)?/?(?:\?.*)?$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val GITHUB_WEB_REPO_REGEX = Regex(
+        """^https?://(?:www\.)?github\.com/([^/]+)/([^/]+)/releases.*$""",
+        RegexOption.IGNORE_CASE
+    )
 
     private val httpClient by lazy {
         OkHttpClient.Builder()
@@ -36,6 +44,18 @@ object AppUpdateManager {
             .readTimeout(8, TimeUnit.SECONDS)
             .followRedirects(true)
             .build()
+    }
+
+    fun deriveWebReleasesUrl(endpointUrl: String = BuildConfig.UPDATE_CHECK_URL): String? {
+        val clean = endpointUrl.trim()
+        if (clean.isBlank()) return null
+        GITHUB_API_REPO_REGEX.find(clean)?.let { m ->
+            return "https://github.com/${m.groupValues[1]}/${m.groupValues[2]}/releases"
+        }
+        GITHUB_WEB_REPO_REGEX.find(clean)?.let { m ->
+            return "https://github.com/${m.groupValues[1]}/${m.groupValues[2]}/releases"
+        }
+        return null
     }
 
     suspend fun checkForUpdate(
@@ -49,21 +69,47 @@ object AppUpdateManager {
         }
 
         runCatching {
-            val request = Request.Builder()
-                .url(cleanUrl)
-                .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "Lixdora-Android/$currentVersionName")
-                .build()
+            val primaryResponse = executeGet(cleanUrl, currentVersionName)
+            var parsed: AppUpdateInfo? = null
 
-            val body = httpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    throw IllegalStateException("HTTP ${response.code}")
+            when {
+                primaryResponse.code in 200..299 -> {
+                    parsed = parseGitHubReleaseJson(primaryResponse.body)
+                        ?: throw IllegalStateException("Respuesta de actualización inválida")
                 }
-                response.body?.string().orEmpty()
-            }
 
-            val parsed = parseGitHubReleaseJson(body)
-                ?: throw IllegalStateException("Respuesta de actualización inválida")
+                primaryResponse.code == 404 && cleanUrl.contains("/releases/latest", ignoreCase = true) -> {
+                    val listUrl = cleanUrl.replace(
+                        Regex("""/releases/latest/?$""", RegexOption.IGNORE_CASE),
+                        "/releases?per_page=5"
+                    )
+                    val listResponse = executeGet(listUrl, currentVersionName)
+                    when {
+                        listResponse.code in 200..299 -> {
+                            val trimmed = listResponse.body.trim()
+                            if (trimmed == "[]") {
+                                return@withContext UpdateCheckResult.UpToDate
+                            }
+                            parsed = parseGitHubReleasesArrayJson(trimmed)
+                                ?: return@withContext UpdateCheckResult.UpToDate
+                        }
+                        listResponse.code == 404 -> {
+                            throw IllegalStateException(
+                                "El repositorio en GitHub está en privado o aún no tiene un Release público."
+                            )
+                        }
+                        else -> throw IllegalStateException("HTTP ${listResponse.code}")
+                    }
+                }
+
+                primaryResponse.code == 404 -> {
+                    throw IllegalStateException(
+                        "No se encontró un Release público en GitHub (revisa que el repositorio sea público y tenga un Release)."
+                    )
+                }
+
+                else -> throw IllegalStateException("HTTP ${primaryResponse.code}")
+            }
 
             if (isUpdateAvailable(parsed.versionName, parsed.buildCode, currentVersionName, currentVersionCode)) {
                 UpdateCheckResult.UpdateAvailable(parsed)
@@ -75,46 +121,86 @@ object AppUpdateManager {
         }
     }
 
+    private data class HttpTextResponse(val code: Int, val body: String)
+
+    private fun executeGet(url: String, currentVersionName: String): HttpTextResponse {
+        val request = Request.Builder()
+            .url(url)
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", "Lixdora-Android/$currentVersionName")
+            .build()
+
+        return httpClient.newCall(request).execute().use { response ->
+            HttpTextResponse(
+                code = response.code,
+                body = response.body?.string().orEmpty()
+            )
+        }
+    }
+
+    internal fun parseGitHubReleasesArrayJson(rawJson: String): AppUpdateInfo? {
+        if (rawJson.isBlank()) return null
+        return runCatching {
+            val arr = org.json.JSONArray(rawJson)
+            var prereleaseCandidate: AppUpdateInfo? = null
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                if (obj.optBoolean("draft", false)) continue
+                val parsed = parseGitHubReleaseObject(obj) ?: continue
+                if (!obj.optBoolean("prerelease", false)) {
+                    return@runCatching parsed
+                }
+                if (prereleaseCandidate == null) {
+                    prereleaseCandidate = parsed
+                }
+            }
+            prereleaseCandidate
+        }.getOrNull()
+    }
+
     internal fun parseGitHubReleaseJson(rawJson: String): AppUpdateInfo? {
         if (rawJson.isBlank()) return null
         return runCatching {
             val root = JSONObject(rawJson)
             if (root.optBoolean("draft", false)) return@runCatching null
+            parseGitHubReleaseObject(root)
+        }.getOrNull()
+    }
 
-            val rawTag = root.optString("tag_name").trim()
-            val cleanVersion = rawTag.removePrefix("v").removePrefix("V").trim()
-            if (cleanVersion.isBlank()) return@runCatching null
+    private fun parseGitHubReleaseObject(root: JSONObject): AppUpdateInfo? {
+        val rawTag = root.optString("tag_name").trim()
+        val cleanVersion = rawTag.removePrefix("v").removePrefix("V").trim()
+        if (cleanVersion.isBlank()) return null
 
-            val releaseName = root.optString("name").trim()
-            val body = root.optString("body").trim()
-            val htmlUrl = root.optString("html_url").trim()
+        val releaseName = root.optString("name").trim()
+        val body = root.optString("body").trim()
+        val htmlUrl = root.optString("html_url").trim()
 
-            val parsedBuildCode = BUILD_NUMBER_REGEX.find(releaseName)?.groupValues?.get(1)?.toIntOrNull()
-                ?: BUILD_NUMBER_REGEX.find(body)?.groupValues?.get(1)?.toIntOrNull()
-                ?: 0
+        val parsedBuildCode = BUILD_NUMBER_REGEX.find(releaseName)?.groupValues?.get(1)?.toIntOrNull()
+            ?: BUILD_NUMBER_REGEX.find(body)?.groupValues?.get(1)?.toIntOrNull()
+            ?: 0
 
-            val assets = root.optJSONArray("assets")
-            var apkUrl: String? = null
-            if (assets != null) {
-                for (i in 0 until assets.length()) {
-                    val asset = assets.optJSONObject(i) ?: continue
-                    val name = asset.optString("name")
-                    val downloadUrl = asset.optString("browser_download_url")
-                    if (name.endsWith(".apk", ignoreCase = true) && downloadUrl.isNotBlank()) {
-                        apkUrl = downloadUrl
-                        break
-                    }
+        val assets = root.optJSONArray("assets")
+        var apkUrl: String? = null
+        if (assets != null) {
+            for (i in 0 until assets.length()) {
+                val asset = assets.optJSONObject(i) ?: continue
+                val name = asset.optString("name")
+                val downloadUrl = asset.optString("browser_download_url")
+                if (name.endsWith(".apk", ignoreCase = true) && downloadUrl.isNotBlank()) {
+                    apkUrl = downloadUrl
+                    break
                 }
             }
+        }
 
-            AppUpdateInfo(
-                versionName = cleanVersion,
-                buildCode = parsedBuildCode,
-                releaseNotes = body,
-                apkDownloadUrl = apkUrl,
-                releasePageUrl = htmlUrl
-            )
-        }.getOrNull()
+        return AppUpdateInfo(
+            versionName = cleanVersion,
+            buildCode = parsedBuildCode,
+            releaseNotes = body,
+            apkDownloadUrl = apkUrl,
+            releasePageUrl = htmlUrl
+        )
     }
 
     internal fun isUpdateAvailable(
