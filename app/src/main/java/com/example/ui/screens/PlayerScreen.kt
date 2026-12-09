@@ -575,50 +575,60 @@ private val AD_SHIELD_JS = """
     }
   }
 
-  function purgeBatch(nodes) {
-    try { injectStyle(document); } catch (e) {}
-    try {
-      var vids = document.querySelectorAll('video');
-      for (var vi = 0; vi < vids.length; vi++) {
-        vids[vi].playsInline = true;
-        vids[vi].setAttribute('playsinline', '');
-      }
-    } catch (e) {}
+  var lastFullScanMs = 0;
 
-    try {
-      var directBad = document.querySelectorAll(
-        '#sf-overlay, .sf-overlay, #dontfoid, [id*="dontfoid"], ins, [class*="ad-banner"], [id*="ad-overlay"], [class*="ad-overlay"], [class*="floating-ad"], [class*="sticky-ad"], [class*="popup-ad"], [id*="popup-ad"], a[target="_blank"][style*="fixed"], a[target="_blank"][style*="absolute"]'
-      );
-      for (var i = 0; i < directBad.length; i++) {
-        if (!isPlayerUiElement(directBad[i])) directBad[i].remove();
-      }
-    } catch (e) {}
+  function purgeBatch(nodes, forceFullScan) {
+    try { injectStyle(document); } catch (e) {}
+    var now = Date.now();
+    var runFullScan = !!forceFullScan || (now - lastFullScanMs >= 1200);
+    if (runFullScan) {
+      lastFullScanMs = now;
+      try {
+        var vids = document.querySelectorAll('video');
+        for (var vi = 0; vi < vids.length; vi++) {
+          vids[vi].playsInline = true;
+          vids[vi].setAttribute('playsinline', '');
+        }
+      } catch (e) {}
+
+      try {
+        var directBad = document.querySelectorAll(
+          '#sf-overlay, .sf-overlay, #dontfoid, [id*="dontfoid"], ins, [class*="ad-banner"], [id*="ad-overlay"], [class*="ad-overlay"], [class*="floating-ad"], [class*="sticky-ad"], [class*="popup-ad"], [id*="popup-ad"], a[target="_blank"][style*="fixed"], a[target="_blank"][style*="absolute"]'
+        );
+        for (var i = 0; i < directBad.length; i++) {
+          if (!isPlayerUiElement(directBad[i])) directBad[i].remove();
+        }
+      } catch (e) {}
+    }
 
     var vw = window.innerWidth || 360;
     var vh = window.innerHeight || 220;
-    var body = document.body;
-    if (body && body.children) {
-      for (var bi = 0; bi < body.children.length; bi++) {
-        inspectCandidateElement(body.children[bi], vw, vh);
+    if (runFullScan) {
+      var body = document.body;
+      if (body && body.children) {
+        for (var bi = 0; bi < body.children.length; bi++) {
+          inspectCandidateElement(body.children[bi], vw, vh);
+        }
       }
-    }
-    var docEl = document.documentElement;
-    if (docEl && docEl.children) {
-      for (var di = 0; di < docEl.children.length; di++) {
-        var child = docEl.children[di];
-        if (child !== body && child.tagName !== 'HEAD') {
-          inspectCandidateElement(child, vw, vh);
+      var docEl = document.documentElement;
+      if (docEl && docEl.children) {
+        for (var di = 0; di < docEl.children.length; di++) {
+          var child = docEl.children[di];
+          if (child !== body && child.tagName !== 'HEAD') {
+            inspectCandidateElement(child, vw, vh);
+          }
         }
       }
     }
     if (nodes) {
-      for (var ni = 0; ni < nodes.length; ni++) {
+      var limit = Math.min(nodes.length, 16);
+      for (var ni = 0; ni < limit; ni++) {
         inspectCandidateElement(nodes[ni], vw, vh);
       }
     }
   }
 
-  // Force closed Shadow DOMs open and inspect immediately so In-Page Push cards cannot hide inside Shadow DOM
+  // Force closed Shadow DOMs open and inspect throttled so In-Page Push cards cannot hide inside Shadow DOM
   try {
     var origAttachShadow = Element.prototype.attachShadow;
     if (origAttachShadow) {
@@ -629,8 +639,10 @@ private val AD_SHIELD_JS = """
         var host = this;
         try {
           if (!isPlayerUiElement(host)) {
+            var srTimer = null;
             var checkSr = function() {
-              if (!host.isConnected) return;
+              srTimer = null;
+              if (!host.isConnected || isPlayerUiElement(host)) return;
               var vw = window.innerWidth || 360;
               var vh = window.innerHeight || 220;
               if (hasPushCardText(sr)) {
@@ -639,8 +651,12 @@ private val AD_SHIELD_JS = """
                 inspectCandidateElement(host, vw, vh);
               }
             };
-            setTimeout(checkSr, 40);
-            var smo = new MutationObserver(checkSr);
+            var scheduleSrCheck = function() {
+              if (srTimer) return;
+              srTimer = setTimeout(checkSr, 150);
+            };
+            setTimeout(checkSr, 60);
+            var smo = new MutationObserver(scheduleSrCheck);
             smo.observe(sr, { childList: true, subtree: true });
           }
         } catch (e) {}
@@ -680,11 +696,15 @@ private val AD_SHIELD_JS = """
 
   var pendingNodes = [];
   var throttleTimer = null;
-  function schedulePurge(extraNodes) {
+  function schedulePurge(extraNodes, forceFullScan) {
     if (extraNodes) {
       for (var i = 0; i < extraNodes.length; i++) {
-        if (extraNodes[i] && extraNodes[i].nodeType === 1 && pendingNodes.length < 40) {
-          pendingNodes.push(extraNodes[i]);
+        var n = extraNodes[i];
+        if (!n || n.nodeType !== 1) continue;
+        var tag = n.tagName;
+        if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'LINK' || tag === 'META' || tag === 'SOURCE' || tag === 'TRACK') continue;
+        if (pendingNodes.length < 24) {
+          pendingNodes.push(n);
         }
       }
     }
@@ -693,13 +713,13 @@ private val AD_SHIELD_JS = """
       throttleTimer = null;
       var batch = pendingNodes;
       pendingNodes = [];
-      purgeBatch(batch);
-    }, 120);
+      purgeBatch(batch, !!forceFullScan);
+    }, 220);
   }
 
   try { injectStyle(document); } catch (e) {}
-  document.addEventListener('DOMContentLoaded', function() { schedulePurge(null); });
-  window.addEventListener('load', function() { schedulePurge(null); });
+  document.addEventListener('DOMContentLoaded', function() { schedulePurge(null, true); });
+  window.addEventListener('load', function() { schedulePurge(null, true); });
 
   try {
     var mo = new MutationObserver(function(mutations) {
@@ -710,7 +730,7 @@ private val AD_SHIELD_JS = """
           if (list[j].nodeType === 1) added.push(list[j]);
         }
       }
-      if (added.length > 0) schedulePurge(added);
+      if (added.length > 0) schedulePurge(added, false);
     });
     mo.observe(document.documentElement || document, { childList: true, subtree: true });
   } catch (e) {}
@@ -848,12 +868,16 @@ fun PlayerScreen(
 
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
         isLifecycleActive = false
-        runCatching { webViewRef?.onPause() }
+        runCatching {
+            webViewRef?.takeIf { it.tag != "DESTROYED_WEBVIEW" }?.onPause()
+        }
     }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         isLifecycleActive = true
-        runCatching { webViewRef?.onResume() }
+        runCatching {
+            webViewRef?.takeIf { it.tag != "DESTROYED_WEBVIEW" }?.onResume()
+        }
     }
 
     LaunchedEffect(episodeSlug) {
@@ -1167,6 +1191,7 @@ fun PlayerScreen(
                                 episodeSlug = episodeSlug,
                                 server = activeServer,
                                 reloadNonce = reloadNonce,
+                                isLifecycleActive = isLifecycleActive,
                                 onProgressChanged = { pct -> pageProgress = pct },
                                 onLoadError = { hasWebError = true },
                                 onWebViewReady = { webViewRef = it },
@@ -1980,6 +2005,7 @@ private fun AdFreeWebPlayerBox(
     episodeSlug: String,
     server: VideoServer,
     reloadNonce: Int,
+    isLifecycleActive: Boolean,
     onProgressChanged: (Int) -> Unit,
     onLoadError: () -> Unit,
     onWebViewReady: (WebView?) -> Unit,
@@ -1991,17 +2017,29 @@ private fun AdFreeWebPlayerBox(
     }
     var webViewGeneration by remember(loadKey) { mutableIntStateOf(0) }
     var autoRecoverAttempts by remember(loadKey) { mutableIntStateOf(0) }
+    var pendingRenderRecovery by remember(loadKey) { mutableStateOf(false) }
 
-    fun safeDestroyWebView(wv: WebView?) {
+    LaunchedEffect(isLifecycleActive, pendingRenderRecovery) {
+        if (isLifecycleActive && pendingRenderRecovery) {
+            pendingRenderRecovery = false
+            webViewGeneration++
+        }
+    }
+
+    fun safeDestroyWebView(wv: WebView?, rendererAlreadyGone: Boolean = false) {
         if (wv == null || wv.tag == "DESTROYED_WEBVIEW") return
         wv.tag = "DESTROYED_WEBVIEW"
         onWebViewReady(null)
         runCatching {
-            wv.stopLoading()
             wv.webChromeClient = null
-            wv.onPause()
-            wv.removeAllViews()
+            if (!rendererAlreadyGone) {
+                wv.stopLoading()
+                wv.loadUrl("about:blank")
+                wv.clearHistory()
+                wv.onPause()
+            }
             (wv.parent as? ViewGroup)?.removeView(wv)
+            wv.removeAllViews()
             wv.destroy()
         }
     }
@@ -2022,7 +2060,7 @@ private fun AdFreeWebPlayerBox(
 
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                         runCatching {
-                            setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+                            setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_BOUND, true)
                         }
                     }
 
@@ -2076,9 +2114,8 @@ private fun AdFreeWebPlayerBox(
                                         view: WebView,
                                         renderer: WebViewRenderProcess?
                                     ) {
-                                        if (autoRecoverAttempts < 1) {
-                                            runCatching { renderer?.terminate() }
-                                        }
+                                        // Do not force-terminate the renderer on transient video/JS stalls,
+                                        // as terminate() triggers Chromium renderer crash logs (code -1).
                                     }
 
                                     override fun onRenderProcessResponsive(
@@ -2197,8 +2234,15 @@ private fun AdFreeWebPlayerBox(
                                     serverHost = serverHost
                                 )
                             ) {
+                                val pathLower = uri.encodedPath?.lowercase(Locale.US).orEmpty()
+                                val mime = when {
+                                    pathLower.endsWith(".js") -> "application/javascript"
+                                    pathLower.endsWith(".css") -> "text/css"
+                                    acceptHeader?.contains("text/html", ignoreCase = true) == true -> "text/html"
+                                    else -> "text/plain"
+                                }
                                 return WebResourceResponse(
-                                    "text/plain",
+                                    mime,
                                     "utf-8",
                                     ByteArrayInputStream(ByteArray(0))
                                 )
@@ -2235,10 +2279,15 @@ private fun AdFreeWebPlayerBox(
                             if (view == webViewRef) {
                                 webViewRef = null
                             }
-                            safeDestroyWebView(view)
-                            if (autoRecoverAttempts < 1) {
+                            safeDestroyWebView(view, rendererAlreadyGone = true)
+                            val didCrash = detail?.didCrash() == true
+                            if (!didCrash && autoRecoverAttempts < 1) {
                                 autoRecoverAttempts++
-                                webViewGeneration++
+                                if (isLifecycleActive) {
+                                    webViewGeneration++
+                                } else {
+                                    pendingRenderRecovery = true
+                                }
                             } else {
                                 onLoadError()
                             }
@@ -2248,7 +2297,8 @@ private fun AdFreeWebPlayerBox(
                         override fun onPageFinished(view: WebView?, url: String?) {
                             super.onPageFinished(view, url)
                             runCatching {
-                                view?.evaluateJavascript(AD_SHIELD_JS, null)
+                                view?.takeIf { it.tag != "DESTROYED_WEBVIEW" }
+                                    ?.evaluateJavascript(AD_SHIELD_JS, null)
                             }
                         }
                     }
@@ -2271,7 +2321,7 @@ private fun AdFreeWebPlayerBox(
                 if (released == webViewRef) {
                     webViewRef = null
                 }
-                safeDestroyWebView(released)
+                safeDestroyWebView(released, rendererAlreadyGone = false)
             },
             modifier = Modifier.fillMaxSize()
         )
