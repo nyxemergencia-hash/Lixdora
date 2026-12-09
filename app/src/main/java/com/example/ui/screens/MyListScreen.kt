@@ -26,6 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -150,15 +151,22 @@ fun MyListScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            items(items, key = { it.slug }) { entry ->
-                                PosterCard(
-                                    item = DoramaSummary(
+                            items(
+                                items = items,
+                                key = { it.slug },
+                                contentType = { "poster" }
+                            ) { entry ->
+                                val summary = remember(entry) {
+                                    DoramaSummary(
                                         slug = entry.slug,
                                         title = entry.title,
                                         posterUrl = entry.posterUrl,
                                         contentType = entry.contentType,
                                         year = entry.year
-                                    ),
+                                    )
+                                }
+                                PosterCard(
+                                    item = summary,
                                     onClick = { onOpenDetail(entry.slug, entry.contentType) },
                                     modifier = Modifier.fillMaxWidth()
                                 )

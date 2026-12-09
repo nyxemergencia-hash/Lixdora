@@ -14,9 +14,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import com.example.LixdoraApplication
 import okhttp3.CacheControl
-import okhttp3.ConnectionPool
-import okhttp3.Dispatcher
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -26,32 +25,32 @@ import org.json.JSONObject
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
 
-class DoramasflixClient {
+class DoramasflixClient(
+    private val client: OkHttpClient = LixdoraApplication.sharedHttpClient
+) {
+
+    init {
+        LixdoraApplication.registerClient(this)
+    }
 
     private data class CachedHtml(val body: String, val timestampMs: Long)
     private data class CachedEntry<T>(val value: T, val timestampMs: Long)
-
-    private val client = OkHttpClient.Builder()
-        .dispatcher(
-            Dispatcher().apply {
-                maxRequests = 20
-                maxRequestsPerHost = 8
-            }
-        )
-        .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(true)
-        .followRedirects(true)
-        .build()
 
     private val htmlCache = ConcurrentHashMap<String, CachedHtml>()
     private val catalogCache = ConcurrentHashMap<String, CachedEntry<CatalogPage>>()
     private val detailCache = ConcurrentHashMap<String, CachedEntry<DoramaDetail>>()
     @Volatile
+    private var homeFeedCache: CachedEntry<HomeFeed>? = null
+    @Volatile
     private var discoveredGenreSlugs: Map<String, String> = emptyMap()
+
+    fun trimCaches() {
+        htmlCache.clear()
+        catalogCache.clear()
+        detailCache.clear()
+        homeFeedCache = null
+    }
 
     companion object {
         private const val BASE_URL = "https://doramasflix.io"
@@ -59,6 +58,7 @@ class DoramasflixClient {
         private const val GRAPHQL_URL = "https://user-api.fluxcedene.net/graphql"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private const val CACHE_TTL_MS = 180_000L
+        private const val HOME_CACHE_TTL_MS = 60_000L
         private const val SECONDARY_PAGE_TIMEOUT_MS = 9_000L
         private const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
@@ -257,7 +257,7 @@ class DoramasflixClient {
             response.body?.string().orEmpty()
         }
         if (useCache && body.isNotBlank()) {
-            if (htmlCache.size > 40) htmlCache.clear()
+            if (htmlCache.size >= 24) htmlCache.clear()
             htmlCache[url] = CachedHtml(body, System.currentTimeMillis())
         }
         body
@@ -345,19 +345,23 @@ class DoramasflixClient {
         CatalogPage(emptyList(), page, false)
     }
 
-    suspend fun fetchHomeFeed(): HomeFeed = withContext(Dispatchers.Default) {
+    suspend fun fetchHomeFeed(forceRefresh: Boolean = false): HomeFeed = withContext(Dispatchers.Default) {
+        if (!forceRefresh) {
+            val cached = homeFeedCache
+            if (cached != null && (System.currentTimeMillis() - cached.timestampMs) < HOME_CACHE_TTL_MS) {
+                return@withContext cached.value
+            }
+        }
         coroutineScope {
-            val homeHtmlDef = async { fetchOptionalHtml(HOME_SUB_ES_URL, useCache = false) }
-            val topPopDef = async { fetchDoramaGraphQlPage(page = 1, limit = 48, sort = "POPULARITY_DESC") }
-            val popPage2Def = async { fetchDoramaGraphQlPage(page = 2, limit = 48, sort = "POPULARITY_DESC") }
-            val recentDoramasDef = async { fetchDoramaGraphQlPage(page = 1, limit = 24, sort = "CREATEDAT_DESC") }
-            val medicalDef = async { fetchDoramaGraphQlPage(page = 1, limit = 18, sort = "POPULARITY_DESC", labelSlug = "medico") }
-            val mafiaCrimeDef = async { fetchDoramaGraphQlPage(page = 1, limit = 18, sort = "POPULARITY_DESC", genreSlug = "crimen") }
-            val moviesPage1Def = async { fetchMovieGraphQlPage(page = 1, limit = 36, sort = "POPULARITY_DESC") }
+            val homeHtmlDef = async { fetchOptionalHtml(HOME_SUB_ES_URL, useCache = !forceRefresh) }
+            val topPopDef = async { fetchDoramaGraphQlPage(page = 1, limit = 36, sort = "POPULARITY_DESC") }
+            val recentDoramasDef = async { fetchDoramaGraphQlPage(page = 1, limit = 14, sort = "CREATEDAT_DESC") }
+            val medicalDef = async { fetchDoramaGraphQlPage(page = 1, limit = 12, sort = "POPULARITY_DESC", labelSlug = "medico") }
+            val mafiaCrimeDef = async { fetchDoramaGraphQlPage(page = 1, limit = 12, sort = "POPULARITY_DESC", genreSlug = "crimen") }
+            val moviesPage1Def = async { fetchMovieGraphQlPage(page = 1, limit = 20, sort = "POPULARITY_DESC") }
 
             val html = homeHtmlDef.await()
             val topPop1 = topPopDef.await()?.items.orEmpty()
-            val pop2 = popPage2Def.await()?.items.orEmpty()
             val recentDoramas = recentDoramasDef.await()?.items.orEmpty()
             val medicalList = medicalDef.await()?.items.orEmpty()
             val mafiaCrimeList = mafiaCrimeDef.await()?.items.orEmpty()
@@ -388,7 +392,7 @@ class DoramasflixClient {
                 }
             }
 
-            val doramas = (recentDoramas.take(12) + topPop1 + pop2 + homeCards + rootCards)
+            val doramas = (recentDoramas.take(10) + topPop1 + homeCards + rootCards)
                 .filter { it.contentType == "dorama" }
                 .distinctBy { it.slug }
 
@@ -416,7 +420,11 @@ class DoramasflixClient {
                 mafiaCrimeDoramas = mafiaCrimeList.distinctBy { it.slug },
                 popularDoramas = doramas,
                 movies = movies
-            )
+            ).also { feed ->
+                if (doramas.isNotEmpty() || topTen.isNotEmpty()) {
+                    homeFeedCache = CachedEntry(feed, System.currentTimeMillis())
+                }
+            }
         }
     }
 
@@ -546,7 +554,7 @@ class DoramasflixClient {
             }
         }
         if (result.items.isNotEmpty()) {
-            if (catalogCache.size > 48) catalogCache.clear()
+            if (catalogCache.size >= 32) catalogCache.clear()
             catalogCache[cacheKey] = CachedEntry(result, System.currentTimeMillis())
         }
         result
@@ -885,7 +893,7 @@ class DoramasflixClient {
                 seasons = seasons.ifEmpty { listOf(SeasonInfo(1, episodes.size.coerceAtLeast(1))) },
                 episodes = episodes
             ).also { detail ->
-                if (detailCache.size > 40) detailCache.clear()
+                if (detailCache.size >= 24) detailCache.clear()
                 detailCache[cacheKey] = CachedEntry(detail, System.currentTimeMillis())
             }
         }
@@ -996,19 +1004,63 @@ class DoramasflixClient {
     }
 
     private fun extractRscPayload(html: String): String {
-        val raw = buildString {
-            RSC_PUSH_REGEX.findAll(html).forEach { match ->
-                append(match.groupValues[1])
-                append('\n')
-            }
+        if (html.isBlank()) return ""
+        val out = StringBuilder(minOf(html.length / 2, 65_536))
+        for (match in RSC_PUSH_REGEX.findAll(html)) {
+            appendUnescapedRscChunk(match.groupValues[1], out)
+            out.append('\n')
         }
-        return raw
-            .replace("\\\"", "\"")
-            .replace("\\\\", "\\")
-            .replace("\\n", "\n")
-            .replace("\\u003c", "<")
-            .replace("\\u003e", ">")
-            .replace("\\u0026", "&")
+        return out.toString()
+    }
+
+    private fun appendUnescapedRscChunk(chunk: String, out: StringBuilder) {
+        var i = 0
+        val len = chunk.length
+        while (i < len) {
+            val c = chunk[i]
+            if (c == '\\' && i + 1 < len) {
+                when (val next = chunk[i + 1]) {
+                    '"' -> {
+                        out.append('"')
+                        i += 2
+                        continue
+                    }
+                    '\\' -> {
+                        out.append('\\')
+                        i += 2
+                        continue
+                    }
+                    'n' -> {
+                        out.append('\n')
+                        i += 2
+                        continue
+                    }
+                    'u' -> {
+                        if (i + 5 < len) {
+                            when {
+                                chunk.regionMatches(i + 2, "003c", 0, 4, ignoreCase = true) -> {
+                                    out.append('<')
+                                    i += 6
+                                    continue
+                                }
+                                chunk.regionMatches(i + 2, "003e", 0, 4, ignoreCase = true) -> {
+                                    out.append('>')
+                                    i += 6
+                                    continue
+                                }
+                                chunk.regionMatches(i + 2, "0026", 0, 4, ignoreCase = true) -> {
+                                    out.append('&')
+                                    i += 6
+                                    continue
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            out.append(c)
+            i++
+        }
     }
 
     private fun parseHeroSlides(rsc: String): List<DoramaSummary> {

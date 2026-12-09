@@ -32,11 +32,6 @@ android {
     versionCode = resolveBuildSetting("LIXDORA_VERSION_CODE")?.toIntOrNull() ?: 3
     versionName = resolveBuildSetting("LIXDORA_VERSION_NAME") ?: "1.2.1"
 
-    val updateCheckUrl = (resolveBuildSetting("LIXDORA_UPDATE_URL") ?: "")
-      .replace("\\", "\\\\")
-      .replace("\"", "\\\"")
-    buildConfigField("String", "UPDATE_CHECK_URL", "\"$updateCheckUrl\"")
-
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 

@@ -85,8 +85,10 @@ private val DETAIL_HERO_SCRIM = Brush.verticalGradient(
     0.5f to ObsidianBlack.copy(alpha = 0.65f),
     1.0f to ObsidianBlack
 )
+private val DETAIL_ACCENT_BRUSH = Brush.verticalGradient(listOf(OrchidPink, ElectricViolet))
 private val DETAIL_SHAPE_14 = RoundedCornerShape(14.dp)
 private val DETAIL_SHAPE_10 = RoundedCornerShape(10.dp)
+private val DETAIL_RATING_SHAPE = RoundedCornerShape(6.dp)
 private val DETAIL_BORDER_SOFT = BorderStroke(1.dp, PlumBorder.copy(alpha = 0.7f))
 private val DETAIL_PLAY_BG = ObsidianBlack.copy(alpha = 0.72f)
 
@@ -178,7 +180,7 @@ fun DetailScreen(
                             val backdropReq = remember(heroBackdropUrl) {
                                 ImageRequest.Builder(context)
                                     .data(heroBackdropUrl)
-                                    .size(720, 420)
+                                    .size(640, 360)
                                     .build()
                             }
                             AsyncImage(
@@ -247,7 +249,7 @@ fun DetailScreen(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         Surface(
-                                            shape = RoundedCornerShape(6.dp),
+                                            shape = DETAIL_RATING_SHAPE,
                                             color = DeepVioletContainer
                                         ) {
                                             Row(
@@ -401,7 +403,7 @@ fun DetailScreen(
                                         .width(4.dp)
                                         .height(20.dp)
                                         .clip(CircleShape)
-                                        .background(Brush.verticalGradient(listOf(OrchidPink, ElectricViolet)))
+                                        .background(DETAIL_ACCENT_BRUSH)
                                 )
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Text(
@@ -467,7 +469,11 @@ fun DetailScreen(
                             }
                         }
                     } else {
-                        items(displayedEpisodes, key = { it.slug }) { ep ->
+                        items(
+                            items = displayedEpisodes,
+                            key = { it.slug },
+                            contentType = { "episode" }
+                        ) { ep ->
                             EpisodeRowCard(
                                 episode = ep,
                                 onClick = {

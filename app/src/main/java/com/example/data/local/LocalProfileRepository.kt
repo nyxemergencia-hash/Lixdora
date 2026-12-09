@@ -154,6 +154,34 @@ class LocalProfileRepository private constructor(
      * or Descargas/Lixdora auto-saved files, restoring transparently without duplicating data.
      */
     private suspend fun ensureRestoredAndMigrated() {
+        val alreadyMigratedLegacy = snapshotPrefs.getBoolean(KEY_LEGACY_MIGRATED, false)
+        val initialProfiles = database.withTransaction { dao.getAllProfiles() }
+        if (initialProfiles.isNotEmpty() && alreadyMigratedLegacy) {
+            database.withTransaction {
+                val settings = dao.getSettings()
+                val now = System.currentTimeMillis()
+                val restoredActive = initialProfiles.firstOrNull { it.isActive }
+                    ?: settings?.activeProfileId?.let { id -> initialProfiles.firstOrNull { it.id == id } }
+                    ?: initialProfiles.first()
+                if (!restoredActive.isActive) {
+                    dao.deactivateAllProfiles()
+                    dao.activateProfile(restoredActive.id, now)
+                }
+                if (settings?.onboardingCompleted != true || settings.activeProfileId != restoredActive.id) {
+                    dao.upsertSettings(
+                        AppSettingsEntity(
+                            id = 1,
+                            onboardingCompleted = true,
+                            activeProfileId = restoredActive.id,
+                            updatedAtEpochMs = now
+                        )
+                    )
+                }
+                _needsFirstLaunchNotice.value = false
+            }
+            return
+        }
+
         val legacyWatchlist = runCatching { legacyGuestStore.observeWatchlist(null).first() }
             .getOrDefault(emptyList())
         val legacyHistory = runCatching { legacyGuestStore.observeHistory(null).first() }
@@ -186,6 +214,7 @@ class LocalProfileRepository private constructor(
                     )
                 }
                 mergeLegacyIntoProfile(restoredActive.id, legacyWatchlist, legacyHistory)
+                snapshotPrefs.edit().putBoolean(KEY_LEGACY_MIGRATED, true).apply()
                 _needsFirstLaunchNotice.value = false
                 return@withTransaction
             }
@@ -196,6 +225,7 @@ class LocalProfileRepository private constructor(
 
             if (autoSnapshot != null) {
                 restoreParsedBackupInTransaction(autoSnapshot, now, eventLabel = "AUTO_RESTORED")
+                snapshotPrefs.edit().putBoolean(KEY_LEGACY_MIGRATED, true).apply()
                 _needsFirstLaunchNotice.value = false
                 return@withTransaction
             }
@@ -235,6 +265,7 @@ class LocalProfileRepository private constructor(
                         occurredAtEpochMs = now
                     )
                 )
+                snapshotPrefs.edit().putBoolean(KEY_LEGACY_MIGRATED, true).apply()
                 _needsFirstLaunchNotice.value = false
             }
         }
@@ -566,7 +597,7 @@ class LocalProfileRepository private constructor(
                 )
             )
         }
-        scheduleDeviceMirrorSync(delayMs = 25_000L)
+        scheduleDeviceMirrorSync(delayMs = 45_000L)
     }
 
     suspend fun exportBackupToUri(uri: Uri, format: BackupFormat): Result<ExportResultSummary> =
@@ -866,6 +897,7 @@ class LocalProfileRepository private constructor(
         internal const val SNAPSHOT_PREFS_NAME = "lixdora_auto_snapshot_prefs"
         internal const val KEY_SNAPSHOT_JSON = "snapshot_json"
         internal const val KEY_WELCOME_NOTICE_SEEN = "welcome_notice_seen"
+        private const val KEY_LEGACY_MIGRATED = "legacy_migrated"
 
         @Volatile
         private var INSTANCE: LocalProfileRepository? = null

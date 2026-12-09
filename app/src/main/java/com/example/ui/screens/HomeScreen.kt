@@ -220,28 +220,15 @@ fun HomeScreen(
 
             is UiState.Success -> {
                 val feed = homeState.data
-                val rawHistory = (historyState as? UiState.Success)?.data.orEmpty()
-                val history = remember(rawHistory) { rawHistory.distinctBy { it.doramaSlug } }
+                val history = (historyState as? UiState.Success)?.data.orEmpty()
                 val uniqueTopTen = remember(feed.topTenDoramas, feed.popularDoramas) {
-                    (feed.topTenDoramas.ifEmpty { feed.popularDoramas })
-                        .distinctBy { it.slug }
-                        .take(10)
+                    (feed.topTenDoramas.ifEmpty { feed.popularDoramas }).take(10)
                 }
-                val uniqueRecentEpisodes = remember(feed.recentEpisodes) {
-                    feed.recentEpisodes.distinctBy { it.slug }
-                }
-                val uniqueMedical = remember(feed.medicalDoramas) {
-                    feed.medicalDoramas.distinctBy { it.slug }
-                }
-                val uniqueMafiaCrime = remember(feed.mafiaCrimeDoramas) {
-                    feed.mafiaCrimeDoramas.distinctBy { it.slug }
-                }
-                val uniqueDoramas = remember(feed.popularDoramas) {
-                    feed.popularDoramas.distinctBy { it.slug }
-                }
-                val uniqueMovies = remember(feed.movies) {
-                    feed.movies.distinctBy { it.slug }
-                }
+                val uniqueRecentEpisodes = feed.recentEpisodes
+                val uniqueMedical = feed.medicalDoramas
+                val uniqueMafiaCrime = feed.mafiaCrimeDoramas
+                val uniqueDoramas = feed.popularDoramas
+                val uniqueMovies = feed.movies
                 val doramaGridRows = remember(uniqueDoramas) {
                     uniqueDoramas.chunked(3)
                 }
@@ -386,7 +373,8 @@ fun HomeScreen(
                         ) {
                             items(
                                 items = HOME_THEMES,
-                                key = { "home_cat_${it.first}" }
+                                key = { "home_cat_${it.first}" },
+                                contentType = { "home_cat" }
                             ) { (filterKey, label) ->
                                 FilterChip(
                                     selected = false,
@@ -690,7 +678,7 @@ private fun HeroCarousel(
             val imageRequest = remember(heroUrl) {
                 ImageRequest.Builder(context)
                     .data(heroUrl)
-                    .size(720, 420)
+                    .size(640, 360)
                     .build()
             }
 
@@ -898,7 +886,7 @@ private fun TopRankedPosterCard(
     val imageRequest = remember(item.posterUrl) {
         ImageRequest.Builder(context)
             .data(item.posterUrl)
-            .size(260, 390)
+            .size(220, 330)
             .build()
     }
 
@@ -980,7 +968,7 @@ private fun ContinueWatchingCard(
     val imageRequest = remember(entry.posterUrl) {
         ImageRequest.Builder(context)
             .data(entry.posterUrl)
-            .size(380, 214)
+            .size(320, 180)
             .build()
     }
     val progress = if (entry.durationMs > 0L) {
@@ -1068,7 +1056,7 @@ private fun EpisodeHighlightCard(
     val imageRequest = remember(episode.stillUrl) {
         ImageRequest.Builder(context)
             .data(episode.stillUrl)
-            .size(360, 202)
+            .size(320, 180)
             .build()
     }
 
@@ -1135,7 +1123,7 @@ fun PosterCard(
     val imageRequest = remember(item.posterUrl) {
         ImageRequest.Builder(context)
             .data(item.posterUrl)
-            .size(240, 360)
+            .size(200, 300)
             .build()
     }
 

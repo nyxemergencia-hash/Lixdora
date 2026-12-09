@@ -111,12 +111,9 @@ fun ProfileScreen(
     historyCount: Int,
     isSavingProfile: Boolean,
     preferredAudio: String,
-    isCheckingUpdate: Boolean,
-    updateCheckNotice: String?,
     onPreferredAudioChange: (String) -> Unit,
     onSaveProfile: (displayName: String, selectedPhotoToken: String?, pickedImageUri: Uri?) -> Unit,
-    onOpenBackup: () -> Unit,
-    onCheckUpdates: () -> Unit
+    onOpenBackup: () -> Unit
 ) {
     val context = LocalContext.current
 
@@ -501,7 +498,7 @@ fun ProfileScreen(
 
         Spacer(modifier = Modifier.height(14.dp))
 
-        // Versión actual y búsqueda de actualizaciones sin desinstalar
+        // Aviso de actualización: recomendar respaldo JSON antes de desinstalar esta versión
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(18.dp),
@@ -521,7 +518,7 @@ fun ProfileScreen(
                     Spacer(modifier = Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Actualizaciones de Lixdora",
+                            text = "Antes de instalar una actualización",
                             style = MaterialTheme.typography.titleSmall,
                             color = Color.White
                         )
@@ -531,42 +528,34 @@ fun ProfileScreen(
                             color = SoftLavender
                         )
                     }
-                    OutlinedButton(
-                        onClick = onCheckUpdates,
-                        enabled = !isCheckingUpdate,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, ElectricViolet.copy(alpha = 0.7f)),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = DeepVioletContainer.copy(alpha = 0.4f),
-                            contentColor = SoftLavender
-                        ),
-                        modifier = Modifier.testTag("profile_check_update_button")
-                    ) {
-                        if (isCheckingUpdate) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                color = SoftLavender,
-                                strokeWidth = 2.dp
-                            )
-                        } else {
-                            Text("Buscar")
-                        }
-                    }
                 }
-                if (!updateCheckNotice.isNullOrBlank()) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = updateCheckNotice,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "Si vas a desinstalar esta versión para instalar la actualización, te recomendamos hacer un respaldo de datos JSON para que se guarden tus datos, ya que tienes que desinstalar esta versión.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                OutlinedButton(
+                    onClick = onOpenBackup,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, ElectricViolet.copy(alpha = 0.7f)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = DeepVioletContainer.copy(alpha = 0.4f),
+                        contentColor = SoftLavender
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .testTag("profile_update_backup_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Backup,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
                     )
-                } else {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "Las nuevas versiones se instalan encima sin desinstalar ni borrar tus datos.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary
-                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Hacer respaldo de datos JSON")
                 }
             }
         }

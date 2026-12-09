@@ -4,16 +4,12 @@ import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.BuildConfig
 import com.example.data.local.LocalProfileRepository
 import com.example.data.local.backup.BackupFormat
 import com.example.data.local.backup.ImportMode
 import com.example.data.local.backup.ParsedLixdoraBackup
 import com.example.data.local.db.LocalProfileEntity
 import com.example.data.remote.DoramasflixClient
-import com.example.data.update.AppUpdateInfo
-import com.example.data.update.AppUpdateManager
-import com.example.data.update.UpdateCheckResult
 import com.example.model.DoramaDetail
 import com.example.model.DoramaSummary
 import com.example.model.EpisodeItem
@@ -93,15 +89,6 @@ class MainViewModel(
     private val _pendingImportPreview = MutableStateFlow<ParsedLixdoraBackup?>(null)
     val pendingImportPreview: StateFlow<ParsedLixdoraBackup?> = _pendingImportPreview.asStateFlow()
 
-    private val _availableUpdate = MutableStateFlow<AppUpdateInfo?>(null)
-    val availableUpdate: StateFlow<AppUpdateInfo?> = _availableUpdate.asStateFlow()
-
-    private val _isCheckingUpdate = MutableStateFlow(false)
-    val isCheckingUpdate: StateFlow<Boolean> = _isCheckingUpdate.asStateFlow()
-
-    private val _updateCheckNotice = MutableStateFlow<String?>(null)
-    val updateCheckNotice: StateFlow<String?> = _updateCheckNotice.asStateFlow()
-
     val activeProfile: StateFlow<LocalProfileEntity?> = profileRepo.activeProfile.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
@@ -127,7 +114,9 @@ class MainViewModel(
 
     val historyState: StateFlow<UiState<List<LocalProgressEntry>>> =
         profileRepo.history
-            .map<List<LocalProgressEntry>, UiState<List<LocalProgressEntry>>> { UiState.Success(it) }
+            .map<List<LocalProgressEntry>, UiState<List<LocalProgressEntry>>> { list ->
+                UiState.Success(list.distinctBy { it.doramaSlug })
+            }
             .stateIn(
                 scope = viewModelScope,
                 started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
@@ -159,20 +148,14 @@ class MainViewModel(
     private var detailJob: Job? = null
     private var playbackJob: Job? = null
     private var lastHomeRefreshMs: Long = 0L
-    private var homeDoramasPage: Int = 2
+    private var homeDoramasPage: Int = 1
     private var explorePage: Int = 1
 
     init {
-        loadHome(forceSpinner = true)
-        if (BuildConfig.UPDATE_CHECK_URL.isNotBlank()) {
-            viewModelScope.launch {
-                delay(3000L)
-                checkForUpdates(manual = false)
-            }
-        }
+        loadHome(forceSpinner = true, forceRefresh = false)
     }
 
-    fun loadHome(forceSpinner: Boolean = false) {
+    fun loadHome(forceSpinner: Boolean = false, forceRefresh: Boolean = true) {
         homeJob?.cancel()
         loadMoreHomeJob?.cancel()
         _isLoadingMoreHome.value = false
@@ -182,11 +165,11 @@ class MainViewModel(
             } else {
                 _isRefreshingHome.value = true
             }
-            runCatching { client.fetchHomeFeed() }
+            runCatching { client.fetchHomeFeed(forceRefresh = forceRefresh) }
                 .onSuccess { feed ->
                     lastHomeRefreshMs = System.currentTimeMillis()
-                    homeDoramasPage = 2
-                    _hasMoreHomeDoramas.value = feed.popularDoramas.size >= 40
+                    homeDoramasPage = 1
+                    _hasMoreHomeDoramas.value = feed.popularDoramas.size >= 24
                     _homeState.value = UiState.Success(feed)
                     seedExploreFromHomeIfReady(feed)
                 }
@@ -263,8 +246,8 @@ class MainViewModel(
 
     fun refreshHomeIfStale() {
         val elapsed = System.currentTimeMillis() - lastHomeRefreshMs
-        if (elapsed > 60_000L && _homeState.value is UiState.Success) {
-            loadHome(forceSpinner = false)
+        if (elapsed > 120_000L && _homeState.value is UiState.Success) {
+            loadHome(forceSpinner = false, forceRefresh = true)
         }
     }
 
@@ -603,39 +586,6 @@ class MainViewModel(
 
     fun dismissImportPreview() {
         _pendingImportPreview.value = null
-    }
-
-    fun checkForUpdates(manual: Boolean = true) {
-        if (_isCheckingUpdate.value) return
-        viewModelScope.launch {
-            _isCheckingUpdate.value = true
-            when (val res = AppUpdateManager.checkForUpdate()) {
-                is UpdateCheckResult.UpdateAvailable -> {
-                    _availableUpdate.value = res.info
-                    _updateCheckNotice.value = "¡Nueva versión disponible: Lixdora v${res.info.versionName}!"
-                }
-                UpdateCheckResult.UpToDate -> {
-                    if (manual) {
-                        _updateCheckNotice.value = "Ya tienes la versión más reciente (v${BuildConfig.VERSION_NAME})."
-                    }
-                }
-                UpdateCheckResult.NotConfigured -> {
-                    if (manual) {
-                        _updateCheckNotice.value = "Tienes instalada la versión v${BuildConfig.VERSION_NAME} (Compilación ${BuildConfig.VERSION_CODE})."
-                    }
-                }
-                is UpdateCheckResult.Failed -> {
-                    if (manual) {
-                        _updateCheckNotice.value = res.message
-                    }
-                }
-            }
-            _isCheckingUpdate.value = false
-        }
-    }
-
-    fun dismissUpdateDialog() {
-        _availableUpdate.value = null
     }
 
     fun showMessage(message: String) {

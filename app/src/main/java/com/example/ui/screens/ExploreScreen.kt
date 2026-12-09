@@ -90,6 +90,8 @@ private val EXPLORE_FILTERS = listOf(
     "label:del-odio-al-amor" to "Del Odio al Amor"
 )
 
+private val EXPLORE_ACCENT_BRUSH = Brush.verticalGradient(listOf(OrchidPink, ElectricViolet))
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ExploreScreen(
@@ -121,7 +123,7 @@ fun ExploreScreen(
                     .width(4.dp)
                     .height(24.dp)
                     .clip(CircleShape)
-                    .background(Brush.verticalGradient(listOf(OrchidPink, ElectricViolet)))
+                    .background(EXPLORE_ACCENT_BRUSH)
             )
             Spacer(modifier = Modifier.width(10.dp))
             Text(
@@ -180,7 +182,11 @@ fun ExploreScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             contentPadding = PaddingValues(end = 8.dp)
         ) {
-            items(EXPLORE_FILTERS, key = { it.first }) { (key, label) ->
+            items(
+                items = EXPLORE_FILTERS,
+                key = { it.first },
+                contentType = { "filter" }
+            ) { (key, label) ->
                 val selected = activeFilter == key
                 FilterChip(
                     selected = selected,

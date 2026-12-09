@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.graphics.Color as AndroidColor
+import android.os.Build
 import android.os.Message
 import android.view.View
 import android.view.ViewGroup
@@ -81,6 +82,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -99,6 +101,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.example.R
 import com.example.model.EpisodeItem
 import com.example.model.EpisodePlaybackData
@@ -116,6 +120,7 @@ import com.example.ui.theme.TextSecondary
 import kotlinx.coroutines.delay
 import java.io.ByteArrayInputStream
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 private val AD_BLOCK_HOST_FRAGMENTS = listOf(
     "llvpn.com",
@@ -174,6 +179,27 @@ private val KNOWN_PLAYER_HOST_FRAGMENTS = listOf(
     "doramasflix"
 )
 
+private const val VERDICT_NEUTRAL = 0
+private const val VERDICT_ALLOW_PLAYER = 1
+private const val VERDICT_BLOCK_AD = 2
+
+private val hostVerdictCache = ConcurrentHashMap<String, Int>()
+
+private fun classifyHost(rawHost: String?): Int {
+    val host = rawHost?.lowercase(Locale.US)?.takeIf { it.isNotEmpty() } ?: return VERDICT_NEUTRAL
+    hostVerdictCache[host]?.let { return it }
+    val verdict = when {
+        KNOWN_PLAYER_HOST_FRAGMENTS.any { host.contains(it) } -> VERDICT_ALLOW_PLAYER
+        AD_BLOCK_HOST_FRAGMENTS.any { host.contains(it) } -> VERDICT_BLOCK_AD
+        else -> VERDICT_NEUTRAL
+    }
+    if (hostVerdictCache.size >= 256) {
+        hostVerdictCache.clear()
+    }
+    hostVerdictCache[host] = verdict
+    return verdict
+}
+
 @Composable
 fun PlayerScreen(
     doramaSlug: String,
@@ -207,7 +233,21 @@ fun PlayerScreen(
     var durationSec by remember(episodeSlug) { mutableFloatStateOf(0f) }
 
     var webViewRef by remember(episodeSlug) { mutableStateOf<WebView?>(null) }
-    var customFullscreenView by remember { mutableStateOf<View?>(null) }
+    var customFullscreenView by remember(episodeSlug) { mutableStateOf<View?>(null) }
+    var customFullscreenCallback by remember(episodeSlug) {
+        mutableStateOf<WebChromeClient.CustomViewCallback?>(null)
+    }
+    var isLifecycleActive by remember { mutableStateOf(true) }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        isLifecycleActive = false
+        runCatching { webViewRef?.onPause() }
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        isLifecycleActive = true
+        runCatching { webViewRef?.onResume() }
+    }
 
     LaunchedEffect(episodeSlug) {
         onLoadPlayback()
@@ -262,7 +302,8 @@ fun PlayerScreen(
     }
 
     // Lightweight periodic progress sync (every 15s) without driving any UI slider
-    LaunchedEffect(episodeSlug, webViewRef, selectedServerIdx, reloadNonce) {
+    LaunchedEffect(episodeSlug, webViewRef, selectedServerIdx, reloadNonce, isLifecycleActive) {
+        if (!isLifecycleActive) return@LaunchedEffect
         var lastReportedPos = -1f
         while (true) {
             delay(15_000L)
@@ -309,6 +350,9 @@ fun PlayerScreen(
 
     DisposableEffect(episodeSlug) {
         onDispose {
+            runCatching { customFullscreenCallback?.onCustomViewHidden() }
+            customFullscreenCallback = null
+            customFullscreenView = null
             webViewRef = null
             if (currentPosSec > 0f && durationSec > 0f) {
                 onSaveProgress((currentPosSec * 1000f).toLong(), (durationSec * 1000f).toLong())
@@ -347,6 +391,12 @@ fun PlayerScreen(
     BackHandler {
         when {
             showServerPicker -> showServerPicker = false
+            customFullscreenView != null -> {
+                runCatching { customFullscreenCallback?.onCustomViewHidden() }
+                customFullscreenCallback = null
+                customFullscreenView = null
+                isFullscreen = false
+            }
             isFullscreen -> isFullscreen = false
             else -> onBack()
         }
@@ -527,21 +577,30 @@ fun PlayerScreen(
                                 onProgressChanged = { pct -> pageProgress = pct },
                                 onLoadError = { hasWebError = true },
                                 onWebViewReady = { webViewRef = it },
-                                onCustomViewChanged = { view ->
+                                onCustomViewChanged = { view, callback ->
+                                    if (view == null && customFullscreenView != null) {
+                                        runCatching { customFullscreenCallback?.onCustomViewHidden() }
+                                    }
                                     customFullscreenView = view
+                                    customFullscreenCallback = callback
                                     isFullscreen = view != null
                                 }
                             )
 
                             val fsView = customFullscreenView
                             if (fsView != null) {
-                                AndroidView(
-                                    factory = {
-                                        (fsView.parent as? ViewGroup)?.removeView(fsView)
-                                        fsView
-                                    },
-                                    modifier = Modifier.fillMaxSize()
-                                )
+                                key(fsView) {
+                                    AndroidView(
+                                        factory = {
+                                            (fsView.parent as? ViewGroup)?.removeView(fsView)
+                                            fsView
+                                        },
+                                        onRelease = { released ->
+                                            (released.parent as? ViewGroup)?.removeView(released)
+                                        },
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
                             }
 
                             if (pageProgress in 1..95) {
@@ -838,6 +897,11 @@ fun PlayerScreen(
                                                 ) {
                                                     IconButton(
                                                         onClick = {
+                                                            if (customFullscreenView != null) {
+                                                                runCatching { customFullscreenCallback?.onCustomViewHidden() }
+                                                                customFullscreenCallback = null
+                                                                customFullscreenView = null
+                                                            }
                                                             isFullscreen = false
                                                             showFullscreenOverlay = false
                                                         },
@@ -1317,209 +1381,231 @@ private fun AdFreeWebPlayerBox(
     reloadNonce: Int,
     onProgressChanged: (Int) -> Unit,
     onLoadError: () -> Unit,
-    onWebViewReady: (WebView) -> Unit,
-    onCustomViewChanged: (View?) -> Unit
+    onWebViewReady: (WebView?) -> Unit,
+    onCustomViewChanged: (View?, WebChromeClient.CustomViewCallback?) -> Unit
 ) {
     val loadKey = "${episodeSlug}_${server.serverId}_${server.directPlayerUrl}_$reloadNonce"
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var webViewGeneration by remember(episodeSlug, server.serverId, reloadNonce) { mutableIntStateOf(0) }
+    var autoRecoverAttempts by remember(episodeSlug, server.serverId, reloadNonce) { mutableIntStateOf(0) }
 
-    DisposableEffect(Unit) {
-        onDispose {
-            runCatching {
-                webViewRef?.apply {
-                    stopLoading()
-                    loadUrl("about:blank")
-                    onPause()
-                    removeAllViews()
-                    destroy()
-                }
-            }
-            webViewRef = null
+    fun safeDestroyWebView(wv: WebView?) {
+        if (wv == null || wv.tag == "DESTROYED_WEBVIEW") return
+        wv.tag = "DESTROYED_WEBVIEW"
+        onWebViewReady(null)
+        runCatching {
+            wv.stopLoading()
+            wv.webChromeClient = null
+            wv.onPause()
+            wv.removeAllViews()
+            (wv.parent as? ViewGroup)?.removeView(wv)
+            wv.destroy()
         }
     }
 
-    AndroidView(
-        factory = { ctx ->
-            WebView(ctx).apply {
-                val currentWebView = this
-                webViewRef = currentWebView
-                setBackgroundColor(AndroidColor.BLACK)
-                setLayerType(View.LAYER_TYPE_HARDWARE, null)
-                layoutParams = FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
+    key(webViewGeneration) {
+        var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
-                runCatching {
-                    CookieManager.getInstance().apply {
-                        setAcceptCookie(true)
-                        setAcceptThirdPartyCookies(currentWebView, true)
-                    }
-                }
+        AndroidView(
+            factory = { ctx ->
+                WebView(ctx).apply {
+                    val currentWebView = this
+                    webViewRef = currentWebView
+                    setBackgroundColor(AndroidColor.BLACK)
+                    layoutParams = FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
 
-                settings.apply {
-                    javaScriptEnabled = true
-                    domStorageEnabled = true
-                    cacheMode = WebSettings.LOAD_DEFAULT
-                    mediaPlaybackRequiresUserGesture = false
-                    setSupportMultipleWindows(true)
-                    javaScriptCanOpenWindowsAutomatically = false
-                    allowContentAccess = true
-                    loadWithOverviewMode = true
-                    useWideViewPort = true
-                    mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                    userAgentString =
-                        "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
-                }
-
-                webChromeClient = object : WebChromeClient() {
-                    override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                        onProgressChanged(newProgress)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        runCatching {
+                            setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+                        }
                     }
 
-                    override fun onCreateWindow(
-                        view: WebView?,
-                        isDialog: Boolean,
-                        isUserGesture: Boolean,
-                        resultMsg: Message?
-                    ): Boolean {
-                        return false
+                    runCatching {
+                        CookieManager.getInstance().apply {
+                            setAcceptCookie(true)
+                            setAcceptThirdPartyCookies(currentWebView, true)
+                        }
                     }
 
-                    override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
-                        onCustomViewChanged(view)
+                    settings.apply {
+                        javaScriptEnabled = true
+                        domStorageEnabled = true
+                        cacheMode = WebSettings.LOAD_DEFAULT
+                        mediaPlaybackRequiresUserGesture = false
+                        setSupportMultipleWindows(true)
+                        javaScriptCanOpenWindowsAutomatically = false
+                        allowContentAccess = true
+                        loadWithOverviewMode = true
+                        useWideViewPort = true
+                        mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                        userAgentString =
+                            "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
                     }
 
-                    override fun onHideCustomView() {
-                        onCustomViewChanged(null)
-                    }
-                }
+                    webChromeClient = object : WebChromeClient() {
+                        override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                            onProgressChanged(newProgress)
+                        }
 
-                webViewClient = object : WebViewClient() {
-                    override fun shouldOverrideUrlLoading(
-                        view: WebView?,
-                        request: WebResourceRequest?
-                    ): Boolean {
-                        val uri = request?.url ?: return true
-                        val scheme = uri.scheme?.lowercase(Locale.US).orEmpty()
-                        if (scheme != "http" && scheme != "https") {
+                        override fun onCreateWindow(
+                            view: WebView?,
+                            isDialog: Boolean,
+                            isUserGesture: Boolean,
+                            resultMsg: Message?
+                        ): Boolean {
+                            return false
+                        }
+
+                        override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                            onCustomViewChanged(view, callback)
+                        }
+
+                        override fun onHideCustomView() {
+                            onCustomViewChanged(null, null)
+                        }
+                    }
+
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(
+                            view: WebView?,
+                            request: WebResourceRequest?
+                        ): Boolean {
+                            val uri = request?.url ?: return true
+                            val scheme = uri.scheme?.lowercase(Locale.US).orEmpty()
+                            if (scheme != "http" && scheme != "https") {
+                                return true
+                            }
+                            val verdict = classifyHost(uri.host)
+                            if (verdict == VERDICT_BLOCK_AD) {
+                                return true
+                            }
+                            if (request.isForMainFrame && request.hasGesture() && verdict != VERDICT_ALLOW_PLAYER) {
+                                return true
+                            }
+                            return false
+                        }
+
+                        override fun shouldInterceptRequest(
+                            view: WebView?,
+                            request: WebResourceRequest?
+                        ): WebResourceResponse? {
+                            val uri = request?.url ?: return super.shouldInterceptRequest(view, request)
+                            val verdict = classifyHost(uri.host)
+                            if (verdict != VERDICT_ALLOW_PLAYER) {
+                                val isPopunderPath = verdict == VERDICT_NEUTRAL &&
+                                    (uri.encodedPath?.contains("popunder", ignoreCase = true) == true)
+                                if (verdict == VERDICT_BLOCK_AD || isPopunderPath) {
+                                    return WebResourceResponse(
+                                        "text/plain",
+                                        "utf-8",
+                                        ByteArrayInputStream(ByteArray(0))
+                                    )
+                                }
+                            }
+                            return super.shouldInterceptRequest(view, request)
+                        }
+
+                        override fun onReceivedError(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                            error: WebResourceError?
+                        ) {
+                            super.onReceivedError(view, request, error)
+                            if (request?.isForMainFrame == true) {
+                                onLoadError()
+                            }
+                        }
+
+                        override fun onReceivedHttpError(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                            errorResponse: WebResourceResponse?
+                        ) {
+                            super.onReceivedHttpError(view, request, errorResponse)
+                            if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 0) >= 400) {
+                                onLoadError()
+                            }
+                        }
+
+                        override fun onRenderProcessGone(
+                            view: WebView?,
+                            detail: RenderProcessGoneDetail?
+                        ): Boolean {
+                            if (view == webViewRef) {
+                                webViewRef = null
+                            }
+                            safeDestroyWebView(view)
+                            if (autoRecoverAttempts < 1) {
+                                autoRecoverAttempts++
+                                webViewGeneration++
+                            } else {
+                                onLoadError()
+                            }
                             return true
                         }
-                        val host = uri.host?.lowercase(Locale.US).orEmpty()
-                        val isKnownPlayerHost = KNOWN_PLAYER_HOST_FRAGMENTS.any { host.contains(it) }
-                        if (!isKnownPlayerHost && AD_BLOCK_HOST_FRAGMENTS.any { host.contains(it) }) {
-                            return true
-                        }
-                        if (request.isForMainFrame && request.hasGesture() && !isKnownPlayerHost) {
-                            return true
-                        }
-                        return false
-                    }
 
-                    override fun shouldInterceptRequest(
-                        view: WebView?,
-                        request: WebResourceRequest?
-                    ): WebResourceResponse? {
-                        val uri = request?.url ?: return super.shouldInterceptRequest(view, request)
-                        val host = uri.host?.lowercase(Locale.US).orEmpty()
-                        if (host.isNotEmpty() && !KNOWN_PLAYER_HOST_FRAGMENTS.any { host.contains(it) }) {
-                            val isBlockedHost = AD_BLOCK_HOST_FRAGMENTS.any { host.contains(it) }
-                            val isPopunderPath = !isBlockedHost &&
-                                (uri.encodedPath?.contains("popunder", ignoreCase = true) == true)
-                            if (isBlockedHost || isPopunderPath) {
-                                return WebResourceResponse(
-                                    "text/plain",
-                                    "utf-8",
-                                    ByteArrayInputStream(ByteArray(0))
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            super.onPageFinished(view, url)
+                            runCatching {
+                                view?.evaluateJavascript(
+                                    """
+                                    (function() {
+                                      function hardenDoc(doc) {
+                                        if (!doc) return;
+                                        try {
+                                          if (doc.defaultView) {
+                                            doc.defaultView.open = function() { return null; };
+                                            doc.defaultView.alert = function() {};
+                                            doc.defaultView.confirm = function() { return false; };
+                                          }
+                                          var bad = doc.querySelectorAll('#sf-overlay, .sf-overlay, ins, [class*="ad-banner"], [id*="ad-overlay"], a[target="_blank"][style*="fixed"], a[target="_blank"][style*="absolute"]');
+                                          bad.forEach(function(el) {
+                                            if (!el.querySelector('video')) el.remove();
+                                          });
+                                          var v = doc.querySelector('video');
+                                          if (v) {
+                                            v.playsInline = true;
+                                          }
+                                        } catch (e) {}
+                                      }
+                                      hardenDoc(document);
+                                      var frames = document.querySelectorAll('iframe');
+                                      for (var i = 0; i < frames.length; i++) {
+                                        try {
+                                          hardenDoc(frames[i].contentDocument || frames[i].contentWindow.document);
+                                        } catch (e) {}
+                                      }
+                                    })();
+                                    """.trimIndent(),
+                                    null
                                 )
                             }
                         }
-                        return super.shouldInterceptRequest(view, request)
                     }
 
-                    override fun onReceivedError(
-                        view: WebView?,
-                        request: WebResourceRequest?,
-                        error: WebResourceError?
-                    ) {
-                        super.onReceivedError(view, request, error)
-                        if (request?.isForMainFrame == true) {
-                            onLoadError()
-                        }
-                    }
-
-                    override fun onReceivedHttpError(
-                        view: WebView?,
-                        request: WebResourceRequest?,
-                        errorResponse: WebResourceResponse?
-                    ) {
-                        super.onReceivedHttpError(view, request, errorResponse)
-                        if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 0) >= 400) {
-                            onLoadError()
-                        }
-                    }
-
-                    override fun onRenderProcessGone(
-                        view: WebView?,
-                        detail: RenderProcessGoneDetail?
-                    ): Boolean {
-                        onLoadError()
-                        return true
-                    }
-
-                    override fun onPageFinished(view: WebView?, url: String?) {
-                        super.onPageFinished(view, url)
-                        runCatching {
-                            view?.evaluateJavascript(
-                                """
-                                (function() {
-                                  function hardenDoc(doc) {
-                                    if (!doc) return;
-                                    try {
-                                      if (doc.defaultView) {
-                                        doc.defaultView.open = function() { return null; };
-                                        doc.defaultView.alert = function() {};
-                                        doc.defaultView.confirm = function() { return false; };
-                                      }
-                                      var bad = doc.querySelectorAll('#sf-overlay, .sf-overlay, ins, [class*="ad-banner"], [id*="ad-overlay"], a[target="_blank"][style*="fixed"], a[target="_blank"][style*="absolute"]');
-                                      bad.forEach(function(el) {
-                                        if (!el.querySelector('video')) el.remove();
-                                      });
-                                      var v = doc.querySelector('video');
-                                      if (v) {
-                                        v.playsInline = true;
-                                      }
-                                    } catch (e) {}
-                                  }
-                                  hardenDoc(document);
-                                  var frames = document.querySelectorAll('iframe');
-                                  for (var i = 0; i < frames.length; i++) {
-                                    try {
-                                      hardenDoc(frames[i].contentDocument || frames[i].contentWindow.document);
-                                    } catch (e) {}
-                                  }
-                                })();
-                                """.trimIndent(),
-                                null
-                            )
-                        }
-                    }
+                    onWebViewReady(this)
+                    loadServerIntoWebView(this, server)
+                    tag = loadKey
                 }
-
-                onWebViewReady(this)
-                loadServerIntoWebView(this, server)
-                tag = loadKey
-            }
-        },
-        update = { view ->
-            onWebViewReady(view)
-            if (view.tag != loadKey) {
-                loadServerIntoWebView(view, server)
-                view.tag = loadKey
-            }
-        },
-        modifier = Modifier.fillMaxSize()
-    )
+            },
+            update = { view ->
+                onWebViewReady(view)
+                if (view.tag != loadKey) {
+                    loadServerIntoWebView(view, server)
+                    view.tag = loadKey
+                }
+            },
+            onRelease = { released ->
+                if (released == webViewRef) {
+                    webViewRef = null
+                }
+                safeDestroyWebView(released)
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+    }
 }
 
 private fun loadServerIntoWebView(webView: WebView, server: VideoServer) {

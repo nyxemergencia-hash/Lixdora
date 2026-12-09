@@ -2,7 +2,6 @@ package com.example.ui
 
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -31,7 +30,6 @@ import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -81,7 +79,6 @@ import com.example.data.local.LocalProfileRepository
 import com.example.data.local.backup.ImportMode
 import com.example.data.local.backup.LixdoraBackupManager
 import com.example.data.remote.DoramasflixClient
-import com.example.data.update.AppUpdateManager
 import com.example.model.UiState
 import com.example.ui.screens.BackupScreen
 import com.example.ui.screens.DetailScreen
@@ -184,34 +181,10 @@ private fun LixdoraMainShell(
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
 
-    val homeState by viewModel.homeState.collectAsStateWithLifecycle()
-    val isRefreshingHome by viewModel.isRefreshingHome.collectAsStateWithLifecycle()
-    val isLoadingMoreHome by viewModel.isLoadingMoreHome.collectAsStateWithLifecycle()
-    val hasMoreHomeDoramas by viewModel.hasMoreHomeDoramas.collectAsStateWithLifecycle()
-    val exploreItems by viewModel.exploreItems.collectAsStateWithLifecycle()
-    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
-    val exploreFilter by viewModel.exploreFilter.collectAsStateWithLifecycle()
-    val hasMoreExplorePages by viewModel.hasMoreExplorePages.collectAsStateWithLifecycle()
-    val isLoadingMoreExplore by viewModel.isLoadingMoreExplore.collectAsStateWithLifecycle()
-    val detailState by viewModel.detailState.collectAsStateWithLifecycle()
-    val selectedSeason by viewModel.selectedSeason.collectAsStateWithLifecycle()
-    val seasonEpisodes by viewModel.seasonEpisodes.collectAsStateWithLifecycle()
-    val isLoadingSeason by viewModel.isLoadingSeason.collectAsStateWithLifecycle()
-    val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
-    val watchlistState by viewModel.watchlistState.collectAsStateWithLifecycle()
-    val historyState by viewModel.historyState.collectAsStateWithLifecycle()
-    val savedSlugs by viewModel.savedSlugs.collectAsStateWithLifecycle()
-    val preferredAudio by viewModel.preferredAudio.collectAsStateWithLifecycle()
-    val activeProfile by viewModel.activeProfile.collectAsStateWithLifecycle()
-    val activityLogCount by viewModel.activityLogCount.collectAsStateWithLifecycle()
-    val isSavingProfile by viewModel.isSavingProfile.collectAsStateWithLifecycle()
     val isBackupBusy by viewModel.isBackupBusy.collectAsStateWithLifecycle()
     val pendingImportPreview by viewModel.pendingImportPreview.collectAsStateWithLifecycle()
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
     val needsFirstLaunchNotice by profileRepo.needsFirstLaunchNotice.collectAsStateWithLifecycle()
-    val availableUpdate by viewModel.availableUpdate.collectAsStateWithLifecycle()
-    val isCheckingUpdate by viewModel.isCheckingUpdate.collectAsStateWithLifecycle()
-    val updateCheckNotice by viewModel.updateCheckNotice.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
     val quickRestoreContract = remember {
@@ -364,6 +337,13 @@ private fun LixdoraMainShell(
                         startDestination = HomeRoute
                     ) {
                         composable<HomeRoute> {
+                            val homeState by viewModel.homeState.collectAsStateWithLifecycle()
+                            val isRefreshingHome by viewModel.isRefreshingHome.collectAsStateWithLifecycle()
+                            val isLoadingMoreHome by viewModel.isLoadingMoreHome.collectAsStateWithLifecycle()
+                            val hasMoreHomeDoramas by viewModel.hasMoreHomeDoramas.collectAsStateWithLifecycle()
+                            val historyState by viewModel.historyState.collectAsStateWithLifecycle()
+                            val savedSlugs by viewModel.savedSlugs.collectAsStateWithLifecycle()
+
                             HomeScreen(
                                 homeState = homeState,
                                 isRefreshing = isRefreshingHome,
@@ -371,8 +351,8 @@ private fun LixdoraMainShell(
                                 hasMoreHomeDoramas = hasMoreHomeDoramas,
                                 historyState = historyState,
                                 savedSlugs = savedSlugs,
-                                onRetry = { viewModel.loadHome(forceSpinner = true) },
-                                onRefresh = { viewModel.loadHome(forceSpinner = false) },
+                                onRetry = { viewModel.loadHome(forceSpinner = true, forceRefresh = true) },
+                                onRefresh = { viewModel.loadHome(forceSpinner = false, forceRefresh = true) },
                                 onLoadMoreDoramas = viewModel::loadMoreHomeDoramas,
                                 onResumeCheck = { viewModel.refreshHomeIfStale() },
                                 onSearchClick = {
@@ -407,6 +387,12 @@ private fun LixdoraMainShell(
                         }
 
                         composable<ExploreRoute> {
+                            val exploreItems by viewModel.exploreItems.collectAsStateWithLifecycle()
+                            val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+                            val exploreFilter by viewModel.exploreFilter.collectAsStateWithLifecycle()
+                            val hasMoreExplorePages by viewModel.hasMoreExplorePages.collectAsStateWithLifecycle()
+                            val isLoadingMoreExplore by viewModel.isLoadingMoreExplore.collectAsStateWithLifecycle()
+
                             ExploreScreen(
                                 query = searchQuery,
                                 activeFilter = exploreFilter,
@@ -424,6 +410,8 @@ private fun LixdoraMainShell(
                         }
 
                         composable<MyListRoute> {
+                            val watchlistState by viewModel.watchlistState.collectAsStateWithLifecycle()
+
                             MyListScreen(
                                 watchlistState = watchlistState,
                                 onExploreClick = {
@@ -442,6 +430,12 @@ private fun LixdoraMainShell(
                         }
 
                         composable<ProfileRoute> {
+                            val activeProfile by viewModel.activeProfile.collectAsStateWithLifecycle()
+                            val watchlistState by viewModel.watchlistState.collectAsStateWithLifecycle()
+                            val historyState by viewModel.historyState.collectAsStateWithLifecycle()
+                            val isSavingProfile by viewModel.isSavingProfile.collectAsStateWithLifecycle()
+                            val preferredAudio by viewModel.preferredAudio.collectAsStateWithLifecycle()
+
                             val localAvatarFile = remember(activeProfile?.id, activeProfile?.updatedAtEpochMs) {
                                 profileRepo.getAvatarFile(activeProfile?.id)
                             }
@@ -455,20 +449,22 @@ private fun LixdoraMainShell(
                                 historyCount = historyCount,
                                 isSavingProfile = isSavingProfile,
                                 preferredAudio = preferredAudio,
-                                isCheckingUpdate = isCheckingUpdate,
-                                updateCheckNotice = updateCheckNotice,
                                 onPreferredAudioChange = viewModel::setPreferredAudio,
                                 onSaveProfile = viewModel::updateProfile,
                                 onOpenBackup = {
                                     navController.navigate(BackupRoute) {
                                         launchSingleTop = true
                                     }
-                                },
-                                onCheckUpdates = { viewModel.checkForUpdates(manual = true) }
+                                }
                             )
                         }
 
                         composable<BackupRoute> {
+                            val activeProfile by viewModel.activeProfile.collectAsStateWithLifecycle()
+                            val watchlistState by viewModel.watchlistState.collectAsStateWithLifecycle()
+                            val historyState by viewModel.historyState.collectAsStateWithLifecycle()
+                            val activityLogCount by viewModel.activityLogCount.collectAsStateWithLifecycle()
+
                             val watchlistCount = (watchlistState as? UiState.Success)?.data?.size ?: 0
                             val historyCount = (historyState as? UiState.Success)?.data?.size ?: 0
 
@@ -491,6 +487,12 @@ private fun LixdoraMainShell(
 
                         composable<DetailRoute> { entry ->
                             val route: DetailRoute = entry.toRoute()
+                            val detailState by viewModel.detailState.collectAsStateWithLifecycle()
+                            val selectedSeason by viewModel.selectedSeason.collectAsStateWithLifecycle()
+                            val seasonEpisodes by viewModel.seasonEpisodes.collectAsStateWithLifecycle()
+                            val isLoadingSeason by viewModel.isLoadingSeason.collectAsStateWithLifecycle()
+                            val savedSlugs by viewModel.savedSlugs.collectAsStateWithLifecycle()
+
                             DetailScreen(
                                 slug = route.slug,
                                 contentType = route.contentType,
@@ -513,6 +515,9 @@ private fun LixdoraMainShell(
 
                         composable<PlayerRoute> { entry ->
                             val route: PlayerRoute = entry.toRoute()
+                            val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
+                            val preferredAudio by viewModel.preferredAudio.collectAsStateWithLifecycle()
+
                             PlayerScreen(
                                 doramaSlug = route.doramaSlug,
                                 doramaTitle = route.doramaTitle,
@@ -568,7 +573,7 @@ private fun LixdoraMainShell(
         }
     }
 
-    if (needsFirstLaunchNotice && availableUpdate == null) {
+    if (needsFirstLaunchNotice) {
         AlertDialog(
             onDismissRequest = { profileRepo.markFirstLaunchNoticeSeen() },
             containerColor = PlumSurface,
@@ -650,67 +655,6 @@ private fun LixdoraMainShell(
             dismissButton = {
                 TextButton(onClick = viewModel::dismissImportPreview) {
                     Text("Cancelar", color = TextSecondary)
-                }
-            }
-        )
-    }
-
-    if (availableUpdate != null) {
-        val info = availableUpdate!!
-        AlertDialog(
-            onDismissRequest = viewModel::dismissUpdateDialog,
-            containerColor = PlumSurface,
-            titleContentColor = Color.White,
-            textContentColor = SoftLavender,
-            icon = {
-                Icon(
-                    imageVector = Icons.Rounded.SystemUpdate,
-                    contentDescription = null,
-                    tint = NeonVioletGlow
-                )
-            },
-            title = { Text("Nueva versión disponible: v${info.versionName}") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Tienes v${com.example.BuildConfig.VERSION_NAME} (Compilación ${com.example.BuildConfig.VERSION_CODE}). Actualiza a v${info.versionName} encima de tu instalación actual sin desinstalar ni perder tus datos.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Color.White
-                    )
-                    if (info.releaseNotes.isNotBlank()) {
-                        Text(
-                            text = info.releaseNotes.take(260),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val started = AppUpdateManager.startApkDownload(context, info)
-                        if (started) {
-                            viewModel.showMessage("Descargando Lixdora v${info.versionName}… Toca la notificación al terminar para instalar.")
-                        } else {
-                            val apkUrl = info.apkDownloadUrl.orEmpty()
-                            if (apkUrl.isNotBlank()) {
-                                runCatching {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(apkUrl)))
-                                }
-                            }
-                        }
-                        viewModel.dismissUpdateDialog()
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
-                    modifier = Modifier.testTag("update_now_button")
-                ) {
-                    Text("Actualizar ahora", color = Color.White)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = viewModel::dismissUpdateDialog) {
-                    Text("Más tarde", color = TextSecondary)
                 }
             }
         )
