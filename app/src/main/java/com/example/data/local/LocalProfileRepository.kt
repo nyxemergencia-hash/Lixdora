@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -51,6 +52,14 @@ class LocalProfileRepository private constructor(
     private val mirrorScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile
     private var mirrorJob: Job? = null
+    @Volatile
+    private var lastSavedEpisodeSlug: String? = null
+    @Volatile
+    private var lastSavedPositionMs: Long = -1L
+    @Volatile
+    private var lastSavedWallMs: Long = 0L
+    @Volatile
+    private var lastMirroredKey: String? = null
     private val snapshotPrefs by lazy {
         appContext.getSharedPreferences(SNAPSHOT_PREFS_NAME, Context.MODE_PRIVATE)
     }
@@ -63,17 +72,21 @@ class LocalProfileRepository private constructor(
     private val _needsFirstLaunchNotice = MutableStateFlow(false)
     val needsFirstLaunchNotice: StateFlow<Boolean> = _needsFirstLaunchNotice.asStateFlow()
 
-    val onboardingCompleted: Flow<Boolean> = dao.observeSettings().map { settings ->
-        settings?.onboardingCompleted == true
-    }
+    val onboardingCompleted: Flow<Boolean> = dao.observeSettings()
+        .map { settings -> settings?.onboardingCompleted == true }
+        .distinctUntilChanged()
 
-    val activeProfile: Flow<LocalProfileEntity?> = dao.observeActiveProfile()
+    val activeProfile: Flow<LocalProfileEntity?> = dao.observeActiveProfile().distinctUntilChanged()
 
-    val watchlist: Flow<List<LocalWatchlistEntry>> = activeProfile.flatMapLatest { profile ->
-        if (profile == null) {
+    private val activeProfileId: Flow<String?> = activeProfile
+        .map { it?.id }
+        .distinctUntilChanged()
+
+    val watchlist: Flow<List<LocalWatchlistEntry>> = activeProfileId.flatMapLatest { profileId ->
+        if (profileId == null) {
             flowOf(emptyList())
         } else {
-            dao.observeWatchlist(profile.id).map { list ->
+            dao.observeWatchlist(profileId).map { list ->
                 list.map { item ->
                     LocalWatchlistEntry(
                         slug = item.slug,
@@ -88,11 +101,11 @@ class LocalProfileRepository private constructor(
         }
     }
 
-    val history: Flow<List<LocalProgressEntry>> = activeProfile.flatMapLatest { profile ->
-        if (profile == null) {
+    val history: Flow<List<LocalProgressEntry>> = activeProfileId.flatMapLatest { profileId ->
+        if (profileId == null) {
             flowOf(emptyList())
         } else {
-            dao.observeWatchHistory(profile.id).map { list ->
+            dao.observeWatchHistory(profileId).map { list ->
                 list.map { entry ->
                     LocalProgressEntry(
                         doramaSlug = entry.doramaSlug,
@@ -111,8 +124,8 @@ class LocalProfileRepository private constructor(
         }
     }
 
-    val activityLogs: Flow<List<ActivityLogEntity>> = activeProfile.flatMapLatest { profile ->
-        if (profile == null) flowOf(emptyList()) else dao.observeActivityLogs(profile.id)
+    val activityLogs: Flow<List<ActivityLogEntity>> = activeProfileId.flatMapLatest { profileId ->
+        if (profileId == null) flowOf(emptyList()) else dao.observeActivityLogs(profileId)
     }
 
     fun getAvatarFile(profileId: String?): File? {
@@ -512,8 +525,19 @@ class LocalProfileRepository private constructor(
     }
 
     suspend fun saveWatchProgress(entry: LocalProgressEntry) = withContext(Dispatchers.IO) {
+        val nowWall = System.currentTimeMillis()
+        val sameEpisode = entry.episodeSlug == lastSavedEpisodeSlug
+        val smallDelta = kotlin.math.abs(entry.positionMs - lastSavedPositionMs) < 15_000L
+        if (sameEpisode && smallDelta && (nowWall - lastSavedWallMs) < 30_000L) {
+            return@withContext
+        }
+
         val active = dao.getActiveProfile() ?: return@withContext
-        val now = entry.updatedAtEpochMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+        val now = entry.updatedAtEpochMs.takeIf { it > 0L } ?: nowWall
+        lastSavedEpisodeSlug = entry.episodeSlug
+        lastSavedPositionMs = entry.positionMs
+        lastSavedWallMs = nowWall
+
         database.withTransaction {
             dao.upsertHistoryItem(
                 WatchHistoryEntity(
@@ -530,7 +554,6 @@ class LocalProfileRepository private constructor(
                     updatedAtEpochMs = now
                 )
             )
-            dao.upsertProfile(active.copy(updatedAtEpochMs = now))
             dao.insertActivityLog(
                 ActivityLogEntity(
                     id = "${active.id}_${entry.episodeSlug}",
@@ -543,7 +566,7 @@ class LocalProfileRepository private constructor(
                 )
             )
         }
-        scheduleDeviceMirrorSync()
+        scheduleDeviceMirrorSync(delayMs = 25_000L)
     }
 
     suspend fun exportBackupToUri(uri: Uri, format: BackupFormat): Result<ExportResultSummary> =
@@ -725,12 +748,15 @@ class LocalProfileRepository private constructor(
         return LixdoraBackupManager.parseAndValidateBackup(raw.toByteArray(Charsets.UTF_8)).getOrNull()
     }
 
-    private fun scheduleDeviceMirrorSync(immediate: Boolean = false) {
+    private fun scheduleDeviceMirrorSync(immediate: Boolean = false, delayMs: Long = 1_500L) {
         mirrorJob?.cancel()
         mirrorJob = mirrorScope.launch {
-            if (!immediate) delay(900L)
+            if (!immediate) delay(delayMs)
             runCatching {
-                val bundle = prepareExportBundle(BackupFormat.JSON)
+                val bundle = prepareExportBundle(BackupFormat.JSON, prettyPrint = false)
+                val fingerprint = "${bundle.profile.id}:${bundle.summary.watchlistCount}:${bundle.summary.historyCount}:${bundle.summary.activityCount}:${bundle.profile.displayName}:${bundle.profile.preferredAudio}:${bundle.jsonPayload.length}"
+                if (!immediate && fingerprint == lastMirroredKey) return@runCatching
+                lastMirroredKey = fingerprint
                 snapshotPrefs.edit().putString(KEY_SNAPSHOT_JSON, bundle.jsonPayload).apply()
                 LixdoraBackupManager.upsertAutoBackupToDownloads(appContext, bundle.jsonPayload)
             }.onFailure { err ->
@@ -746,7 +772,10 @@ class LocalProfileRepository private constructor(
         val summary: ExportResultSummary
     )
 
-    private suspend fun prepareExportBundle(format: BackupFormat): ExportBundle {
+    private suspend fun prepareExportBundle(
+        format: BackupFormat,
+        prettyPrint: Boolean = true
+    ): ExportBundle {
         val profile = dao.getActiveProfile()
             ?: throw IllegalStateException("Crea tu perfil primero para poder exportarlo.")
         val watchlist = dao.getWatchlistForProfile(profile.id)
@@ -759,7 +788,8 @@ class LocalProfileRepository private constructor(
             watchlist = watchlist,
             watchHistory = history,
             activityLogs = logs,
-            avatarBytes = avatarBytes
+            avatarBytes = avatarBytes,
+            prettyPrint = prettyPrint
         )
 
         return ExportBundle(

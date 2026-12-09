@@ -80,6 +80,16 @@ import com.example.ui.theme.PlumSurface
 import com.example.ui.theme.SoftLavender
 import com.example.ui.theme.TextSecondary
 
+private val DETAIL_HERO_SCRIM = Brush.verticalGradient(
+    0.0f to ObsidianBlack.copy(alpha = 0.45f),
+    0.5f to ObsidianBlack.copy(alpha = 0.65f),
+    1.0f to ObsidianBlack
+)
+private val DETAIL_SHAPE_14 = RoundedCornerShape(14.dp)
+private val DETAIL_SHAPE_10 = RoundedCornerShape(10.dp)
+private val DETAIL_BORDER_SOFT = BorderStroke(1.dp, PlumBorder.copy(alpha = 0.7f))
+private val DETAIL_PLAY_BG = ObsidianBlack.copy(alpha = 0.72f)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DetailScreen(
@@ -164,11 +174,15 @@ fun DetailScreen(
                                 .fillMaxWidth()
                                 .height(300.dp)
                         ) {
+                            val heroBackdropUrl = detail.backdropUrl.ifBlank { detail.posterUrl }
+                            val backdropReq = remember(heroBackdropUrl) {
+                                ImageRequest.Builder(context)
+                                    .data(heroBackdropUrl)
+                                    .size(720, 420)
+                                    .build()
+                            }
                             AsyncImage(
-                                model = ImageRequest.Builder(context)
-                                    .data(detail.backdropUrl.ifBlank { detail.posterUrl })
-                                    .crossfade(true)
-                                    .build(),
+                                model = backdropReq,
                                 contentDescription = detail.title,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()
@@ -176,13 +190,7 @@ fun DetailScreen(
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .background(
-                                        Brush.verticalGradient(
-                                            0.0f to ObsidianBlack.copy(alpha = 0.45f),
-                                            0.5f to ObsidianBlack.copy(alpha = 0.65f),
-                                            1.0f to ObsidianBlack
-                                        )
-                                    )
+                                    .background(DETAIL_HERO_SCRIM)
                             )
 
                             Row(
@@ -195,14 +203,17 @@ fun DetailScreen(
                                     modifier = Modifier
                                         .width(108.dp)
                                         .aspectRatio(2f / 3f),
-                                    shape = RoundedCornerShape(14.dp),
+                                    shape = DETAIL_SHAPE_14,
                                     border = BorderStroke(1.dp, PlumBorder)
                                 ) {
-                                    AsyncImage(
-                                        model = ImageRequest.Builder(context)
+                                    val posterReq = remember(detail.posterUrl) {
+                                        ImageRequest.Builder(context)
                                             .data(detail.posterUrl)
-                                            .crossfade(true)
-                                            .build(),
+                                            .size(220, 330)
+                                            .build()
+                                    }
+                                    AsyncImage(
+                                        model = posterReq,
                                         contentDescription = detail.title,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize()
@@ -528,15 +539,21 @@ private fun EpisodeRowCard(
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
+    val stillRequest = remember(episode.stillUrl) {
+        ImageRequest.Builder(context)
+            .data(episode.stillUrl)
+            .size(232, 132)
+            .build()
+    }
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 5.dp)
             .clickable(onClick = onClick)
             .testTag("episode_row_${episode.slug}"),
-        shape = RoundedCornerShape(14.dp),
+        shape = DETAIL_SHAPE_14,
         color = PlumSurface,
-        border = BorderStroke(1.dp, PlumBorder.copy(alpha = 0.7f))
+        border = DETAIL_BORDER_SOFT
     ) {
         Row(
             modifier = Modifier.padding(10.dp),
@@ -546,14 +563,11 @@ private fun EpisodeRowCard(
                 modifier = Modifier
                     .width(116.dp)
                     .height(66.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(DETAIL_SHAPE_10)
                     .background(PlumElevated)
             ) {
                 AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(episode.stillUrl)
-                        .crossfade(true)
-                        .build(),
+                    model = stillRequest,
                     contentDescription = episode.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -563,7 +577,7 @@ private fun EpisodeRowCard(
                         .align(Alignment.Center)
                         .size(30.dp)
                         .clip(CircleShape)
-                        .background(ObsidianBlack.copy(alpha = 0.72f)),
+                        .background(DETAIL_PLAY_BG),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(

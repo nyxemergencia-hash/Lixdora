@@ -94,6 +94,36 @@ import com.example.ui.theme.TextSecondary
 
 private val STRIP_EP_SUFFIX_REGEX = Regex("""-\d+x\d+$""")
 
+private val CARD_SHAPE_14 = RoundedCornerShape(14.dp)
+private val CHIP_SHAPE_8 = RoundedCornerShape(8.dp)
+private val BADGE_SHAPE_6 = RoundedCornerShape(6.dp)
+private val BADGE_SHAPE_7 = RoundedCornerShape(7.dp)
+
+private val PLUM_CARD_BORDER = BorderStroke(1.dp, PlumBorder)
+private val POSTER_CARD_BORDER = BorderStroke(1.dp, PlumBorder.copy(alpha = 0.7f))
+private val TOP3_RANK_BORDER = BorderStroke(1.5.dp, ElectricViolet)
+private val TOP_RANK_BORDER = BorderStroke(1.dp, PlumBorder.copy(alpha = 0.75f))
+
+private val TOP_BAR_SCRIM_BRUSH = Brush.verticalGradient(
+    listOf(ObsidianBlack.copy(alpha = 0.86f), Color.Transparent)
+)
+private val HERO_SCRIM_BRUSH = Brush.verticalGradient(
+    0.0f to ObsidianBlack.copy(alpha = 0.35f),
+    0.45f to ObsidianBlack.copy(alpha = 0.25f),
+    0.78f to ObsidianBlack.copy(alpha = 0.85f),
+    1.0f to ObsidianBlack
+)
+private val ACCENT_BAR_BRUSH = Brush.verticalGradient(listOf(OrchidPink, ElectricViolet))
+private val TOP_RANK_BRUSH = Brush.verticalGradient(
+    listOf(OrchidPink, ElectricViolet, DeepVioletContainer)
+)
+private val EPISODE_SCRIM_BRUSH = Brush.verticalGradient(
+    listOf(Color.Transparent, ObsidianBlack.copy(alpha = 0.7f))
+)
+private val PLAY_CIRCLE_BG = ObsidianBlack.copy(alpha = 0.72f)
+private val YEAR_BADGE_BG = ObsidianBlack.copy(alpha = 0.78f)
+private val EP_BADGE_BG = DeepVioletContainer.copy(alpha = 0.92f)
+
 private val HOME_THEMES = listOf(
     "theme:medicos" to "Médicos",
     "theme:mafia" to "Mafia y Crimen",
@@ -558,11 +588,7 @@ fun HomeScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(ObsidianBlack.copy(alpha = 0.86f), Color.Transparent)
-                    )
-                )
+                .background(TOP_BAR_SCRIM_BRUSH)
                 .statusBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -653,6 +679,7 @@ private fun HeroCarousel(
     Column {
         HorizontalPager(
             state = pagerState,
+            beyondViewportPageCount = 0,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(410.dp)
@@ -663,7 +690,7 @@ private fun HeroCarousel(
             val imageRequest = remember(heroUrl) {
                 ImageRequest.Builder(context)
                     .data(heroUrl)
-                    .crossfade(true)
+                    .size(720, 420)
                     .build()
             }
 
@@ -681,14 +708,7 @@ private fun HeroCarousel(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                0.0f to ObsidianBlack.copy(alpha = 0.35f),
-                                0.45f to ObsidianBlack.copy(alpha = 0.25f),
-                                0.78f to ObsidianBlack.copy(alpha = 0.85f),
-                                1.0f to ObsidianBlack
-                            )
-                        )
+                        .background(HERO_SCRIM_BRUSH)
                 )
 
                 Column(
@@ -809,7 +829,7 @@ private fun SectionTitle(
                     .width(4.dp)
                     .height(20.dp)
                     .clip(CircleShape)
-                    .background(Brush.verticalGradient(listOf(OrchidPink, ElectricViolet)))
+                    .background(ACCENT_BAR_BRUSH)
             )
             Spacer(modifier = Modifier.width(10.dp))
             Text(
@@ -879,7 +899,6 @@ private fun TopRankedPosterCard(
         ImageRequest.Builder(context)
             .data(item.posterUrl)
             .size(260, 390)
-            .crossfade(true)
             .build()
     }
 
@@ -900,9 +919,7 @@ private fun TopRankedPosterCard(
                 style = TextStyle(
                     fontSize = if (rank >= 10) 44.sp else 54.sp,
                     fontWeight = FontWeight.Black,
-                    brush = Brush.verticalGradient(
-                        listOf(OrchidPink, ElectricViolet, DeepVioletContainer)
-                    )
+                    brush = TOP_RANK_BRUSH
                 ),
                 modifier = Modifier
                     .align(Alignment.BottomStart)
@@ -914,12 +931,9 @@ private fun TopRankedPosterCard(
                     .align(Alignment.TopEnd)
                     .width(120.dp)
                     .aspectRatio(2f / 3f),
-                shape = RoundedCornerShape(14.dp),
+                shape = CARD_SHAPE_14,
                 color = PlumSurface,
-                border = BorderStroke(
-                    width = if (rank <= 3) 1.5.dp else 1.dp,
-                    color = if (rank <= 3) ElectricViolet else PlumBorder.copy(alpha = 0.75f)
-                )
+                border = if (rank <= 3) TOP3_RANK_BORDER else TOP_RANK_BORDER
             ) {
                 Box {
                     AsyncImage(
@@ -932,7 +946,7 @@ private fun TopRankedPosterCard(
                         modifier = Modifier
                             .align(Alignment.TopStart)
                             .padding(6.dp),
-                        shape = RoundedCornerShape(7.dp),
+                        shape = BADGE_SHAPE_7,
                         color = if (rank <= 3) ElectricViolet else ObsidianBlack.copy(alpha = 0.82f)
                     ) {
                         Text(
@@ -967,7 +981,6 @@ private fun ContinueWatchingCard(
         ImageRequest.Builder(context)
             .data(entry.posterUrl)
             .size(380, 214)
-            .crossfade(true)
             .build()
     }
     val progress = if (entry.durationMs > 0L) {
@@ -981,9 +994,9 @@ private fun ContinueWatchingCard(
             .width(196.dp)
             .clickable(onClick = onClick)
             .testTag("continue_${entry.doramaSlug}"),
-        shape = RoundedCornerShape(14.dp),
+        shape = CARD_SHAPE_14,
         color = PlumSurface,
-        border = BorderStroke(1.dp, PlumBorder)
+        border = PLUM_CARD_BORDER
     ) {
         Column {
             Box(
@@ -1002,7 +1015,7 @@ private fun ContinueWatchingCard(
                         .align(Alignment.Center)
                         .size(40.dp)
                         .clip(CircleShape)
-                        .background(ObsidianBlack.copy(alpha = 0.72f)),
+                        .background(PLAY_CIRCLE_BG),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -1015,7 +1028,7 @@ private fun ContinueWatchingCard(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(8.dp),
-                    shape = RoundedCornerShape(6.dp),
+                    shape = BADGE_SHAPE_6,
                     color = ElectricViolet
                 ) {
                     Text(
@@ -1056,7 +1069,6 @@ private fun EpisodeHighlightCard(
         ImageRequest.Builder(context)
             .data(episode.stillUrl)
             .size(360, 202)
-            .crossfade(true)
             .build()
     }
 
@@ -1065,9 +1077,9 @@ private fun EpisodeHighlightCard(
             .width(184.dp)
             .clickable(onClick = onClick)
             .testTag("ep_card_${episode.slug}"),
-        shape = RoundedCornerShape(14.dp),
+        shape = CARD_SHAPE_14,
         color = PlumSurface,
-        border = BorderStroke(1.dp, PlumBorder)
+        border = PLUM_CARD_BORDER
     ) {
         Column {
             Box(
@@ -1084,18 +1096,14 @@ private fun EpisodeHighlightCard(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color.Transparent, ObsidianBlack.copy(alpha = 0.7f))
-                            )
-                        )
+                        .background(EPISODE_SCRIM_BRUSH)
                 )
                 Surface(
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(8.dp),
-                    shape = RoundedCornerShape(6.dp),
-                    color = DeepVioletContainer.copy(alpha = 0.92f)
+                    shape = BADGE_SHAPE_6,
+                    color = EP_BADGE_BG
                 ) {
                     Text(
                         text = "Ep ${episode.seasonNumber}x${episode.episodeNumber}",
@@ -1128,7 +1136,6 @@ fun PosterCard(
         ImageRequest.Builder(context)
             .data(item.posterUrl)
             .size(240, 360)
-            .crossfade(true)
             .build()
     }
 
@@ -1142,9 +1149,9 @@ fun PosterCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(2f / 3f),
-            shape = RoundedCornerShape(14.dp),
+            shape = CARD_SHAPE_14,
             color = PlumSurface,
-            border = BorderStroke(1.dp, PlumBorder.copy(alpha = 0.7f))
+            border = POSTER_CARD_BORDER
         ) {
             Box {
                 AsyncImage(
@@ -1158,8 +1165,8 @@ fun PosterCard(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .padding(6.dp),
-                        shape = RoundedCornerShape(6.dp),
-                        color = ObsidianBlack.copy(alpha = 0.78f)
+                        shape = BADGE_SHAPE_6,
+                        color = YEAR_BADGE_BG
                     ) {
                         Text(
                             text = item.year,

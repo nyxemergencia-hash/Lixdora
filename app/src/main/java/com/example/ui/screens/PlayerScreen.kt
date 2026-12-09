@@ -115,6 +115,7 @@ import com.example.ui.theme.SuccessMint
 import com.example.ui.theme.TextSecondary
 import kotlinx.coroutines.delay
 import java.io.ByteArrayInputStream
+import java.util.Locale
 
 private val AD_BLOCK_HOST_FRAGMENTS = listOf(
     "llvpn.com",
@@ -260,10 +261,11 @@ fun PlayerScreen(
         }
     }
 
-    // Lightweight periodic progress sync (every 10s) without driving any UI slider
+    // Lightweight periodic progress sync (every 15s) without driving any UI slider
     LaunchedEffect(episodeSlug, webViewRef, selectedServerIdx, reloadNonce) {
+        var lastReportedPos = -1f
         while (true) {
-            delay(10_000L)
+            delay(15_000L)
             val wv = webViewRef ?: continue
             runCatching {
                 wv.evaluateJavascript(
@@ -295,7 +297,8 @@ fun PlayerScreen(
                         val dur = parts[1].toFloatOrNull()
                         if (pos != null && pos >= 0f) currentPosSec = pos
                         if (dur != null && dur > 0f && !dur.isNaN()) durationSec = dur
-                        if (pos != null && dur != null && dur > 0f) {
+                        if (pos != null && dur != null && dur > 0f && kotlin.math.abs(pos - lastReportedPos) >= 12f) {
+                            lastReportedPos = pos
                             onSaveProgress((pos * 1000f).toLong(), (dur * 1000f).toLong())
                         }
                     }
@@ -1326,6 +1329,8 @@ private fun AdFreeWebPlayerBox(
                 webViewRef?.apply {
                     stopLoading()
                     loadUrl("about:blank")
+                    onPause()
+                    removeAllViews()
                     destroy()
                 }
             }
@@ -1339,6 +1344,7 @@ private fun AdFreeWebPlayerBox(
                 val currentWebView = this
                 webViewRef = currentWebView
                 setBackgroundColor(AndroidColor.BLACK)
+                setLayerType(View.LAYER_TYPE_HARDWARE, null)
                 layoutParams = FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
@@ -1354,6 +1360,7 @@ private fun AdFreeWebPlayerBox(
                 settings.apply {
                     javaScriptEnabled = true
                     domStorageEnabled = true
+                    cacheMode = WebSettings.LOAD_DEFAULT
                     mediaPlaybackRequiresUserGesture = false
                     setSupportMultipleWindows(true)
                     javaScriptCanOpenWindowsAutomatically = false
@@ -1393,19 +1400,17 @@ private fun AdFreeWebPlayerBox(
                         view: WebView?,
                         request: WebResourceRequest?
                     ): Boolean {
-                        val url = request?.url?.toString().orEmpty()
-                        val lower = url.lowercase()
-
-                        if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
+                        val uri = request?.url ?: return true
+                        val scheme = uri.scheme?.lowercase(Locale.US).orEmpty()
+                        if (scheme != "http" && scheme != "https") {
                             return true
                         }
-                        if (AD_BLOCK_HOST_FRAGMENTS.any { lower.contains(it) }) {
-                            return true
-                        }
-
-                        val host = request?.url?.host?.lowercase().orEmpty()
+                        val host = uri.host?.lowercase(Locale.US).orEmpty()
                         val isKnownPlayerHost = KNOWN_PLAYER_HOST_FRAGMENTS.any { host.contains(it) }
-                        if (request?.isForMainFrame == true && request.hasGesture() && !isKnownPlayerHost) {
+                        if (!isKnownPlayerHost && AD_BLOCK_HOST_FRAGMENTS.any { host.contains(it) }) {
+                            return true
+                        }
+                        if (request.isForMainFrame && request.hasGesture() && !isKnownPlayerHost) {
                             return true
                         }
                         return false
@@ -1415,13 +1420,19 @@ private fun AdFreeWebPlayerBox(
                         view: WebView?,
                         request: WebResourceRequest?
                     ): WebResourceResponse? {
-                        val lower = request?.url?.toString()?.lowercase().orEmpty()
-                        if (AD_BLOCK_HOST_FRAGMENTS.any { lower.contains(it) }) {
-                            return WebResourceResponse(
-                                "text/plain",
-                                "utf-8",
-                                ByteArrayInputStream(ByteArray(0))
-                            )
+                        val uri = request?.url ?: return super.shouldInterceptRequest(view, request)
+                        val host = uri.host?.lowercase(Locale.US).orEmpty()
+                        if (host.isNotEmpty() && !KNOWN_PLAYER_HOST_FRAGMENTS.any { host.contains(it) }) {
+                            val isBlockedHost = AD_BLOCK_HOST_FRAGMENTS.any { host.contains(it) }
+                            val isPopunderPath = !isBlockedHost &&
+                                (uri.encodedPath?.contains("popunder", ignoreCase = true) == true)
+                            if (isBlockedHost || isPopunderPath) {
+                                return WebResourceResponse(
+                                    "text/plain",
+                                    "utf-8",
+                                    ByteArrayInputStream(ByteArray(0))
+                                )
+                            }
                         }
                         return super.shouldInterceptRequest(view, request)
                     }

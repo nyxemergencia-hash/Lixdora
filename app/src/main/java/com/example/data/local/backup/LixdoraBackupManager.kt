@@ -75,7 +75,8 @@ object LixdoraBackupManager {
         watchHistory: List<WatchHistoryEntity>,
         activityLogs: List<ActivityLogEntity>,
         avatarBytes: ByteArray?,
-        exportedAtEpochMs: Long = System.currentTimeMillis()
+        exportedAtEpochMs: Long = System.currentTimeMillis(),
+        prettyPrint: Boolean = true
     ): String {
         val avatarBase64 = avatarBytes?.takeIf { it.isNotEmpty() }?.let {
             Base64.encodeToString(it, Base64.NO_WRAP)
@@ -172,7 +173,7 @@ object LixdoraBackupManager {
             )
         }
 
-        return root.toString(2)
+        return if (prettyPrint) root.toString(2) else root.toString()
     }
 
     fun writeBackupToStream(

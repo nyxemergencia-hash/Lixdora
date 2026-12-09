@@ -15,6 +15,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.CacheControl
+import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -30,14 +31,16 @@ import java.util.concurrent.TimeUnit
 class DoramasflixClient {
 
     private data class CachedHtml(val body: String, val timestampMs: Long)
+    private data class CachedEntry<T>(val value: T, val timestampMs: Long)
 
     private val client = OkHttpClient.Builder()
         .dispatcher(
             Dispatcher().apply {
-                maxRequests = 16
-                maxRequestsPerHost = 6
+                maxRequests = 20
+                maxRequestsPerHost = 8
             }
         )
+        .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
@@ -45,6 +48,8 @@ class DoramasflixClient {
         .build()
 
     private val htmlCache = ConcurrentHashMap<String, CachedHtml>()
+    private val catalogCache = ConcurrentHashMap<String, CachedEntry<CatalogPage>>()
+    private val detailCache = ConcurrentHashMap<String, CachedEntry<DoramaDetail>>()
     @Volatile
     private var discoveredGenreSlugs: Map<String, String> = emptyMap()
 
@@ -345,7 +350,6 @@ class DoramasflixClient {
             val homeHtmlDef = async { fetchOptionalHtml(HOME_SUB_ES_URL, useCache = false) }
             val topPopDef = async { fetchDoramaGraphQlPage(page = 1, limit = 48, sort = "POPULARITY_DESC") }
             val popPage2Def = async { fetchDoramaGraphQlPage(page = 2, limit = 48, sort = "POPULARITY_DESC") }
-            val popPage3Def = async { fetchDoramaGraphQlPage(page = 3, limit = 48, sort = "POPULARITY_DESC") }
             val recentDoramasDef = async { fetchDoramaGraphQlPage(page = 1, limit = 24, sort = "CREATEDAT_DESC") }
             val medicalDef = async { fetchDoramaGraphQlPage(page = 1, limit = 18, sort = "POPULARITY_DESC", labelSlug = "medico") }
             val mafiaCrimeDef = async { fetchDoramaGraphQlPage(page = 1, limit = 18, sort = "POPULARITY_DESC", genreSlug = "crimen") }
@@ -354,7 +358,6 @@ class DoramasflixClient {
             val html = homeHtmlDef.await()
             val topPop1 = topPopDef.await()?.items.orEmpty()
             val pop2 = popPage2Def.await()?.items.orEmpty()
-            val pop3 = popPage3Def.await()?.items.orEmpty()
             val recentDoramas = recentDoramasDef.await()?.items.orEmpty()
             val medicalList = medicalDef.await()?.items.orEmpty()
             val mafiaCrimeList = mafiaCrimeDef.await()?.items.orEmpty()
@@ -385,7 +388,7 @@ class DoramasflixClient {
                 }
             }
 
-            val doramas = (recentDoramas.take(12) + topPop1 + pop2 + pop3 + homeCards + rootCards)
+            val doramas = (recentDoramas.take(12) + topPop1 + pop2 + homeCards + rootCards)
                 .filter { it.contentType == "dorama" }
                 .distinctBy { it.slug }
 
@@ -423,7 +426,14 @@ class DoramasflixClient {
         forceRefresh: Boolean = false
     ): CatalogPage = withContext(Dispatchers.Default) {
         val useCache = !forceRefresh
-        when {
+        val cacheKey = "${filterKey}_$page"
+        if (useCache) {
+            val cached = catalogCache[cacheKey]
+            if (cached != null && (System.currentTimeMillis() - cached.timestampMs) < CACHE_TTL_MS) {
+                return@withContext cached.value
+            }
+        }
+        val result: CatalogPage = when {
             filterKey == "peliculas" -> {
                 if (page <= 1) {
                     coroutineScope {
@@ -535,6 +545,11 @@ class DoramasflixClient {
                 }
             }
         }
+        if (result.items.isNotEmpty()) {
+            if (catalogCache.size > 48) catalogCache.clear()
+            catalogCache[cacheKey] = CachedEntry(result, System.currentTimeMillis())
+        }
+        result
     }
 
     private suspend fun fetchGenreCatalogPage(
@@ -833,6 +848,12 @@ class DoramasflixClient {
 
     suspend fun fetchDoramaDetail(slug: String, contentType: String = "dorama"): DoramaDetail =
         withContext(Dispatchers.Default) {
+            val cacheKey = "${contentType}_$slug"
+            val cached = detailCache[cacheKey]
+            if (cached != null && (System.currentTimeMillis() - cached.timestampMs) < CACHE_TTL_MS) {
+                return@withContext cached.value
+            }
+
             val section = if (contentType == "pelicula") "peliculas" else "doramas"
             val html = fetchHtml("$BASE_URL/$section/$slug", useCache = true)
             val rsc = extractRscPayload(html)
@@ -863,7 +884,10 @@ class DoramasflixClient {
                 genres = genres,
                 seasons = seasons.ifEmpty { listOf(SeasonInfo(1, episodes.size.coerceAtLeast(1))) },
                 episodes = episodes
-            )
+            ).also { detail ->
+                if (detailCache.size > 40) detailCache.clear()
+                detailCache[cacheKey] = CachedEntry(detail, System.currentTimeMillis())
+            }
         }
 
     suspend fun fetchSeasonEpisodes(

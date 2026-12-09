@@ -159,14 +159,14 @@ class MainViewModel(
     private var detailJob: Job? = null
     private var playbackJob: Job? = null
     private var lastHomeRefreshMs: Long = 0L
-    private var homeDoramasPage: Int = 3
+    private var homeDoramasPage: Int = 2
     private var explorePage: Int = 1
 
     init {
         loadHome(forceSpinner = true)
         if (BuildConfig.UPDATE_CHECK_URL.isNotBlank()) {
             viewModelScope.launch {
-                delay(1500L)
+                delay(3000L)
                 checkForUpdates(manual = false)
             }
         }
@@ -185,7 +185,7 @@ class MainViewModel(
             runCatching { client.fetchHomeFeed() }
                 .onSuccess { feed ->
                     lastHomeRefreshMs = System.currentTimeMillis()
-                    homeDoramasPage = 3
+                    homeDoramasPage = 2
                     _hasMoreHomeDoramas.value = feed.popularDoramas.size >= 40
                     _homeState.value = UiState.Success(feed)
                     seedExploreFromHomeIfReady(feed)
@@ -213,7 +213,7 @@ class MainViewModel(
         val combined = interleaveExploreItems(feed.popularDoramas, feed.movies)
             .distinctBy { "${it.contentType}_${it.slug}" }
         if (combined.isNotEmpty()) {
-            explorePage = 3
+            explorePage = 2
             _hasMoreExplorePages.value = true
             _exploreItems.value = UiState.Success(combined)
         }
@@ -381,11 +381,15 @@ class MainViewModel(
     }
 
     fun loadDetail(slug: String, contentType: String) {
+        val currentSuccess = (_detailState.value as? UiState.Success)?.data
+        val isSameTitle = currentSuccess?.slug == slug && currentSuccess.contentType == contentType
         detailJob?.cancel()
         detailJob = viewModelScope.launch {
-            _detailState.value = UiState.Loading
-            _selectedSeason.value = 1
-            _seasonEpisodes.value = emptyList()
+            if (!isSameTitle) {
+                _detailState.value = UiState.Loading
+                _selectedSeason.value = 1
+                _seasonEpisodes.value = emptyList()
+            }
             runCatching { client.fetchDoramaDetail(slug, contentType) }
                 .onSuccess { detail ->
                     _detailState.value = UiState.Success(detail)
@@ -395,9 +399,11 @@ class MainViewModel(
                 }
                 .onFailure { err ->
                     if (err is CancellationException) throw err
-                    _detailState.value = UiState.Error(
-                        err.localizedMessage ?: "Error al cargar los detalles del dorama"
-                    )
+                    if (!isSameTitle) {
+                        _detailState.value = UiState.Error(
+                            err.localizedMessage ?: "Error al cargar los detalles del dorama"
+                        )
+                    }
                 }
         }
     }
