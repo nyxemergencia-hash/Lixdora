@@ -116,35 +116,38 @@ jobs:
           api_url = os.environ.get("GITHUB_API_URL", "https://api.github.com")
           token = os.environ.get("GITHUB_TOKEN", "")
           if repo:
-              try:
-                  req = urllib.request.Request(
-                      f"{api_url}/repos/{repo}/releases?per_page=30",
-                      headers={
-                          "Accept": "application/vnd.github+json",
-                          "User-Agent": "Lixdora-CI",
-                          **({"Authorization": f"Bearer {token}"} if token else {}),
-                      },
-                  )
-                  with urllib.request.urlopen(req, timeout=10) as resp:
-                      releases = json.loads(resp.read().decode("utf-8"))
-                      for rel in releases:
-                          tag = str(rel.get("tag_name", "")).strip().lstrip("vV")
-                          if tag:
-                              existing_tags.add(tag)
-              except Exception:
-                  pass
+              headers = {
+                  "Accept": "application/vnd.github+json",
+                  "User-Agent": "Lixdora-CI",
+                  **({"Authorization": f"Bearer {token}"} if token else {}),
+              }
+              for endpoint in (
+                  f"{api_url}/repos/{repo}/releases?per_page=100",
+                  f"{api_url}/repos/{repo}/tags?per_page=100",
+              ):
+                  try:
+                      req = urllib.request.Request(endpoint, headers=headers)
+                      with urllib.request.urlopen(req, timeout=10) as resp:
+                          items = json.loads(resp.read().decode("utf-8"))
+                          for item in items:
+                              tag = str(item.get("tag_name") or item.get("name") or "").strip().lstrip("vV")
+                              if tag:
+                                  existing_tags.add(tag)
+                  except Exception:
+                      pass
 
           final_name = base_name
-          if base_name in existing_tags:
-              max_patch = base_patch
-              prefix = f"{major_minor}."
-              for tag in existing_tags:
-                  if tag.startswith(prefix):
-                      rest = tag[len(prefix):]
-                      m = re.match(r"^(\d+)", rest)
-                      if m:
-                          max_patch = max(max_patch, int(m.group(1)))
-              final_name = f"{major_minor}.{max_patch + 1}"
+          prefix = f"{major_minor}."
+          existing_patches = []
+          for tag in existing_tags:
+              if tag.startswith(prefix):
+                  rest = tag[len(prefix):]
+                  m = re.match(r"^(\d+)", rest)
+                  if m:
+                      existing_patches.append(int(m.group(1)))
+
+          if existing_patches and base_patch <= max(existing_patches):
+              final_name = f"{major_minor}.{max(existing_patches) + 1}"
 
           print(f'VERSION_NAME="{final_name}"')
           print(f'VERSION_CODE="{base_code}"')
@@ -175,7 +178,7 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           LIXDORA_VERSION_NAME: ${{ steps.version.outputs.name }}
           LIXDORA_VERSION_CODE: ${{ steps.version.outputs.code }}
-          LIXDORA_UPDATE_URL: "https://api.github.com/repos/${{ github.repository }}/releases/latest"
+          LIXDORA_UPDATE_URL: "https://api.github.com/repos/${{ github.repository }}/releases?per_page=30"
         run: |
           $GRADLE_CMD :app:assembleDebug --no-daemon
           if [ "$HAS_RELEASE_KEYSTORE" = "true" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
@@ -217,6 +220,7 @@ jobs:
           body_path: RELEASE_NOTES.md
           draft: false
           prerelease: false
+          make_latest: true
           files: |
             release-artifacts/Lixdora-v*.apk
             release-artifacts/Lixdora-v*.apk.sha256

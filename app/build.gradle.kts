@@ -1,4 +1,5 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.util.Properties
 
 plugins {
   alias(libs.plugins.android.application)
@@ -17,11 +18,21 @@ android {
     applicationId = "com.aistudio.lixdora.kxvmqr"
     minSdk = 24
     targetSdk = 36
-    versionCode = System.getenv("LIXDORA_VERSION_CODE")?.trim()?.toIntOrNull() ?: 3
-    versionName = System.getenv("LIXDORA_VERSION_NAME")?.trim()?.takeIf { it.isNotEmpty() } ?: "1.2.1"
+    val localEnvProps = Properties().apply {
+      val envFile = rootProject.file(".env")
+      if (envFile.exists()) {
+        envFile.inputStream().use { load(it) }
+      }
+    }
+    fun resolveBuildSetting(key: String): String? =
+      System.getenv(key)?.trim()?.takeIf { it.isNotEmpty() }
+        ?: (project.findProperty(key) as? String)?.trim()?.takeIf { it.isNotEmpty() }
+        ?: localEnvProps.getProperty(key)?.trim()?.takeIf { it.isNotEmpty() }
 
-    val updateCheckUrl = (System.getenv("LIXDORA_UPDATE_URL") ?: "")
-      .trim()
+    versionCode = resolveBuildSetting("LIXDORA_VERSION_CODE")?.toIntOrNull() ?: 3
+    versionName = resolveBuildSetting("LIXDORA_VERSION_NAME") ?: "1.2.1"
+
+    val updateCheckUrl = (resolveBuildSetting("LIXDORA_UPDATE_URL") ?: "")
       .replace("\\", "\\\\")
       .replace("\"", "\\\"")
     buildConfigField("String", "UPDATE_CHECK_URL", "\"$updateCheckUrl\"")

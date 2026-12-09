@@ -7,8 +7,10 @@ import android.os.Environment
 import com.example.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.CacheControl
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
@@ -32,12 +34,24 @@ sealed interface UpdateCheckResult {
 
 object AppUpdateManager {
 
-    private val BUILD_NUMBER_REGEX = Regex("""Build\s+(\d+)""", RegexOption.IGNORE_CASE)
+    private val BUILD_NUMBER_REGEX = Regex(
+        """(?:Build|Compilaci[oó]n)\s*[:#-]?\s*(\d+)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val SEMVER_REGEX = Regex("""(\d+(?:\.\d+)+)""")
+    private val GITHUB_WEB_REPO_REGEX = Regex(
+        """^https?://(?:www\.)?github\.com/([^/]+)/([^/?#]+?)(?:\.git)?(?:/releases(?:/latest|/tag/[^/?#]+)?)?/?$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val GITHUB_API_LATEST_REGEX = Regex(
+        """^(https?://api\.github\.com/repos/[^/]+/[^/]+)/releases/latest/?(?:\?.*)?$""",
+        RegexOption.IGNORE_CASE
+    )
 
     private val httpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(6, TimeUnit.SECONDS)
-            .readTimeout(8, TimeUnit.SECONDS)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
             .followRedirects(true)
             .build()
     }
@@ -47,54 +61,64 @@ object AppUpdateManager {
         currentVersionName: String = BuildConfig.VERSION_NAME,
         currentVersionCode: Int = BuildConfig.VERSION_CODE
     ): UpdateCheckResult = withContext(Dispatchers.IO) {
-        val cleanUrl = endpointUrl.trim()
+        val cleanUrl = normalizeEndpointUrl(endpointUrl)
         if (cleanUrl.isBlank()) {
             return@withContext UpdateCheckResult.NotConfigured
         }
 
         runCatching {
             val primaryResponse = executeGet(cleanUrl, currentVersionName)
-            var parsed: AppUpdateInfo? = null
+            var candidate: AppUpdateInfo? = null
 
-            when {
-                primaryResponse.code in 200..299 -> {
-                    parsed = parseGitHubReleaseJson(primaryResponse.body)
-                        ?: return@withContext UpdateCheckResult.UpToDate
-                }
-
-                primaryResponse.code == 404 && cleanUrl.contains("/releases/latest", ignoreCase = true) -> {
-                    val listUrl = cleanUrl.replace(
-                        Regex("""/releases/latest/?$""", RegexOption.IGNORE_CASE),
-                        "/releases?per_page=5"
-                    )
-                    val listResponse = executeGet(listUrl, currentVersionName)
-                    when {
-                        listResponse.code in 200..299 -> {
-                            val trimmed = listResponse.body.trim()
-                            if (trimmed == "[]") {
-                                return@withContext UpdateCheckResult.UpToDate
-                            }
-                            parsed = parseGitHubReleasesArrayJson(trimmed)
-                                ?: return@withContext UpdateCheckResult.UpToDate
-                        }
-                        listResponse.code == 404 -> {
-                            throw IllegalStateException(
-                                "No hay actualizaciones públicas disponibles por ahora."
-                            )
-                        }
-                        else -> throw IllegalStateException("No se pudo comprobar (código ${listResponse.code}).")
-                    }
-                }
-
-                primaryResponse.code == 404 -> {
-                    throw IllegalStateException("No hay actualizaciones públicas disponibles por ahora.")
-                }
-
-                else -> throw IllegalStateException("No se pudo comprobar (código ${primaryResponse.code}).")
+            if (primaryResponse.code in 200..299) {
+                candidate = parseResponseBodyStrict(primaryResponse.body)
+            } else if (primaryResponse.code != 404) {
+                throw IllegalStateException("No se pudo comprobar (código ${primaryResponse.code}).")
             }
 
-            if (isUpdateAvailable(parsed.versionName, parsed.buildCode, currentVersionName, currentVersionCode)) {
-                UpdateCheckResult.UpdateAvailable(parsed)
+            // If /releases/latest returned 404, lacked an APK asset, or pointed to an older/same release
+            // (for example, a cached latest pointer or a newer prerelease), query the full releases list.
+            val latestMatch = GITHUB_API_LATEST_REGEX.find(cleanUrl)
+            val needsListFallback = latestMatch != null && (
+                candidate == null ||
+                    !isUpdateAvailable(
+                        candidate.versionName,
+                        candidate.buildCode,
+                        currentVersionName,
+                        currentVersionCode
+                    )
+                )
+
+            if (needsListFallback) {
+                val listUrl = "${latestMatch.groupValues[1]}/releases?per_page=30"
+                val listResponse = executeGet(listUrl, currentVersionName)
+                when {
+                    listResponse.code in 200..299 -> {
+                        val listCandidate = parseResponseBodyStrict(listResponse.body)
+                        if (listCandidate != null) {
+                            candidate = pickNewerCandidate(candidate, listCandidate)
+                        }
+                    }
+                    listResponse.code == 404 && primaryResponse.code == 404 -> {
+                        throw IllegalStateException("No hay actualizaciones públicas disponibles por ahora.")
+                    }
+                    primaryResponse.code == 404 -> {
+                        throw IllegalStateException("No se pudo comprobar (código ${listResponse.code}).")
+                    }
+                }
+            } else if (primaryResponse.code == 404) {
+                throw IllegalStateException("No hay actualizaciones públicas disponibles por ahora.")
+            }
+
+            val finalCandidate = candidate ?: return@withContext UpdateCheckResult.UpToDate
+            if (isUpdateAvailable(
+                    finalCandidate.versionName,
+                    finalCandidate.buildCode,
+                    currentVersionName,
+                    currentVersionCode
+                )
+            ) {
+                UpdateCheckResult.UpdateAvailable(finalCandidate)
             } else {
                 UpdateCheckResult.UpToDate
             }
@@ -103,11 +127,26 @@ object AppUpdateManager {
         }
     }
 
+    internal fun normalizeEndpointUrl(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isBlank()) return ""
+        val webMatch = GITHUB_WEB_REPO_REGEX.find(trimmed)
+        if (webMatch != null) {
+            val owner = webMatch.groupValues[1]
+            val repo = webMatch.groupValues[2]
+            return "https://api.github.com/repos/$owner/$repo/releases?per_page=30"
+        }
+        return trimmed
+    }
+
     private data class HttpTextResponse(val code: Int, val body: String)
 
     private fun executeGet(url: String, currentVersionName: String): HttpTextResponse {
         val request = Request.Builder()
             .url(url)
+            .cacheControl(CacheControl.FORCE_NETWORK)
+            .header("Cache-Control", "no-cache")
+            .header("Pragma", "no-cache")
             .header("Accept", "application/json, application/vnd.github+json")
             .header("User-Agent", "Lixdora-Android/$currentVersionName")
             .build()
@@ -120,58 +159,96 @@ object AppUpdateManager {
         }
     }
 
+    private fun parseResponseBodyStrict(rawBody: String): AppUpdateInfo? {
+        val trimmed = rawBody.trim()
+        if (trimmed.isBlank()) {
+            throw IllegalStateException("El servidor de actualizaciones devolvió una respuesta vacía.")
+        }
+        return when {
+            trimmed.startsWith("[") -> {
+                if (trimmed == "[]") null else parseGitHubReleasesArrayJson(trimmed)
+            }
+            trimmed.startsWith("{") -> {
+                parseGitHubReleaseJson(trimmed)
+            }
+            else -> {
+                throw IllegalStateException("Formato de actualizaciones no válido.")
+            }
+        }
+    }
+
     internal fun parseGitHubReleasesArrayJson(rawJson: String): AppUpdateInfo? {
         if (rawJson.isBlank()) return null
         return runCatching {
-            val arr = org.json.JSONArray(rawJson)
-            var prereleaseCandidate: AppUpdateInfo? = null
+            val arr = JSONArray(rawJson)
+            var bestStable: AppUpdateInfo? = null
+            var bestPrerelease: AppUpdateInfo? = null
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
                 if (obj.optBoolean("draft", false)) continue
                 val parsed = parseGitHubReleaseObject(obj) ?: continue
-                if (!obj.optBoolean("prerelease", false)) {
-                    return@runCatching parsed
-                }
-                if (prereleaseCandidate == null) {
-                    prereleaseCandidate = parsed
+                if (obj.optBoolean("prerelease", false)) {
+                    bestPrerelease = pickNewerCandidate(bestPrerelease, parsed)
+                } else {
+                    bestStable = pickNewerCandidate(bestStable, parsed)
                 }
             }
-            prereleaseCandidate
+            pickNewerCandidate(bestStable, bestPrerelease, preferFirstOnTie = true)
         }.getOrNull()
     }
 
     internal fun parseGitHubReleaseJson(rawJson: String): AppUpdateInfo? {
         if (rawJson.isBlank()) return null
         return runCatching {
-            val root = JSONObject(rawJson)
+            val trimmed = rawJson.trim()
+            if (trimmed.startsWith("[")) {
+                return@runCatching parseGitHubReleasesArrayJson(trimmed)
+            }
+            val root = JSONObject(trimmed)
             if (root.optBoolean("draft", false)) return@runCatching null
             parseGitHubReleaseObject(root)
         }.getOrNull()
     }
 
-    private fun parseGitHubReleaseObject(root: JSONObject): AppUpdateInfo? {
-        val rawTag = root.optString("tag_name").ifBlank { root.optString("versionName") }.trim()
-        val cleanVersion = rawTag.removePrefix("v").removePrefix("V").trim()
-        if (cleanVersion.isBlank()) return null
+    private fun pickNewerCandidate(
+        first: AppUpdateInfo?,
+        second: AppUpdateInfo?,
+        preferFirstOnTie: Boolean = false
+    ): AppUpdateInfo? {
+        if (first == null) return second
+        if (second == null) return first
+        if (isUpdateAvailable(second.versionName, second.buildCode, first.versionName, first.buildCode)) {
+            return second
+        }
+        if (isUpdateAvailable(first.versionName, first.buildCode, second.versionName, second.buildCode)) {
+            return first
+        }
+        return if (preferFirstOnTie) first else second
+    }
 
+    private fun parseGitHubReleaseObject(root: JSONObject): AppUpdateInfo? {
+        val rawVersionField = root.optString("versionName").trim()
+        val rawTag = root.optString("tag_name").trim()
         val releaseName = root.optString("name").trim()
         val body = root.optString("body").ifBlank { root.optString("releaseNotes") }.trim()
 
-        val parsedBuildCode = root.optInt("buildCode", 0).takeIf { it > 0 }
-            ?: BUILD_NUMBER_REGEX.find(releaseName)?.groupValues?.get(1)?.toIntOrNull()
-            ?: BUILD_NUMBER_REGEX.find(body)?.groupValues?.get(1)?.toIntOrNull()
-            ?: 0
-
         var apkUrl: String? = root.optString("apkUrl").trim().takeIf { it.isNotBlank() }
+        var matchedAssetName = ""
         if (apkUrl == null) {
             val assets = root.optJSONArray("assets")
             if (assets != null) {
                 for (i in 0 until assets.length()) {
                     val asset = assets.optJSONObject(i) ?: continue
-                    val name = asset.optString("name")
-                    val downloadUrl = asset.optString("browser_download_url")
-                    if (name.endsWith(".apk", ignoreCase = true) && downloadUrl.isNotBlank()) {
+                    val name = asset.optString("name").trim()
+                    val downloadUrl = asset.optString("browser_download_url").trim()
+                    val contentType = asset.optString("content_type").trim()
+                    val cleanDownloadPath = downloadUrl.substringBefore('?')
+                    val isApk = name.endsWith(".apk", ignoreCase = true) ||
+                        cleanDownloadPath.endsWith(".apk", ignoreCase = true) ||
+                        contentType.equals("application/vnd.android.package-archive", ignoreCase = true)
+                    if (isApk && downloadUrl.isNotBlank()) {
                         apkUrl = downloadUrl
+                        matchedAssetName = name
                         break
                     }
                 }
@@ -180,6 +257,17 @@ object AppUpdateManager {
         // Only advertise an update when a direct APK download link exists (never redirect to GitHub web pages)
         if (apkUrl.isNullOrBlank()) return null
 
+        val cleanVersion = extractSemanticVersion(rawVersionField)
+            ?: extractSemanticVersion(rawTag)
+            ?: extractSemanticVersion(releaseName)
+            ?: extractSemanticVersion(matchedAssetName)
+            ?: return null
+
+        val parsedBuildCode = root.optInt("buildCode", 0).takeIf { it > 0 }
+            ?: BUILD_NUMBER_REGEX.find(releaseName)?.groupValues?.get(1)?.toIntOrNull()
+            ?: BUILD_NUMBER_REGEX.find(body)?.groupValues?.get(1)?.toIntOrNull()
+            ?: 0
+
         return AppUpdateInfo(
             versionName = cleanVersion,
             buildCode = parsedBuildCode,
@@ -187,6 +275,11 @@ object AppUpdateManager {
             apkDownloadUrl = apkUrl,
             releasePageUrl = ""
         )
+    }
+
+    internal fun extractSemanticVersion(rawText: String): String? {
+        if (rawText.isBlank()) return null
+        return SEMVER_REGEX.find(rawText.trim())?.groupValues?.get(1)
     }
 
     internal fun isUpdateAvailable(
@@ -204,8 +297,10 @@ object AppUpdateManager {
     }
 
     internal fun compareSemanticVersions(remote: String, current: String): Int {
-        val rParts = remote.split('.').map { it.takeWhile(Char::isDigit).toIntOrNull() ?: 0 }
-        val cParts = current.split('.').map { it.takeWhile(Char::isDigit).toIntOrNull() ?: 0 }
+        val rClean = extractSemanticVersion(remote) ?: remote
+        val cClean = extractSemanticVersion(current) ?: current
+        val rParts = rClean.split('.').map { it.toIntOrNull() ?: 0 }
+        val cParts = cClean.split('.').map { it.toIntOrNull() ?: 0 }
         val maxLen = maxOf(rParts.size, cParts.size)
         for (i in 0 until maxLen) {
             val r = rParts.getOrElse(i) { 0 }
