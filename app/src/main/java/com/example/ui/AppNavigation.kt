@@ -1,14 +1,26 @@
 package com.example.ui
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Explore
@@ -16,8 +28,14 @@ import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -28,22 +46,23 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -60,7 +79,7 @@ import androidx.navigation.toRoute
 import com.example.R
 import com.example.data.local.LocalProfileRepository
 import com.example.data.local.backup.ImportMode
-import com.example.data.local.backup.ParsedLixdoraBackup
+import com.example.data.local.backup.LixdoraBackupManager
 import com.example.data.remote.DoramasflixClient
 import com.example.model.UiState
 import com.example.ui.screens.BackupScreen
@@ -70,15 +89,15 @@ import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.MyListScreen
 import com.example.ui.screens.PlayerScreen
 import com.example.ui.screens.ProfileScreen
-import com.example.ui.screens.WelcomeScreen
 import com.example.ui.theme.DeepVioletContainer
 import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.MidnightSurface
+import com.example.ui.theme.NeonVioletGlow
 import com.example.ui.theme.ObsidianBlack
 import com.example.ui.theme.PlumBorder
+import com.example.ui.theme.PlumSurface
 import com.example.ui.theme.SoftLavender
 import com.example.ui.theme.TextSecondary
-import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 
 @Serializable data object HomeRoute
@@ -114,7 +133,6 @@ private val TOP_TABS = listOf(
 @Composable
 fun LixdoraApp() {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val profileRepo = remember(context) { LocalProfileRepository.getInstance(context.applicationContext) }
 
     LaunchedEffect(profileRepo) {
@@ -125,11 +143,13 @@ fun LixdoraApp() {
     val onboardingCompleted by profileRepo.onboardingCompleted.collectAsStateWithLifecycle(initialValue = false)
     val activeProfile by profileRepo.activeProfile.collectAsStateWithLifecycle(initialValue = null)
 
-    var isCreatingProfile by remember { mutableStateOf(false) }
-    var welcomeError by remember { mutableStateOf<String?>(null) }
-    var welcomeBackupPreview by remember { mutableStateOf<ParsedLixdoraBackup?>(null) }
+    LaunchedEffect(isInitialized, onboardingCompleted, activeProfile) {
+        if (isInitialized && (!onboardingCompleted || activeProfile == null)) {
+            profileRepo.createInitialProfile(markFreshLaunchNotice = true)
+        }
+    }
 
-    if (!isInitialized) {
+    if (!isInitialized || !onboardingCompleted || activeProfile == null) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -141,53 +161,7 @@ fun LixdoraApp() {
         return
     }
 
-    if (!onboardingCompleted || activeProfile == null) {
-        WelcomeScreen(
-            isCreatingProfile = isCreatingProfile,
-            pendingBackupPreview = welcomeBackupPreview,
-            welcomeError = welcomeError,
-            onCreateProfile = { requestedName ->
-                if (isCreatingProfile) return@WelcomeScreen
-                scope.launch {
-                    isCreatingProfile = true
-                    welcomeError = null
-                    runCatching { profileRepo.createInitialProfile(requestedName) }
-                        .onFailure { err ->
-                            welcomeError = err.localizedMessage ?: "No se pudo crear el perfil local"
-                        }
-                    isCreatingProfile = false
-                }
-            },
-            onSelectBackupUri = { uri ->
-                scope.launch {
-                    isCreatingProfile = true
-                    welcomeError = null
-                    profileRepo.inspectBackupUri(uri)
-                        .onSuccess { parsed -> welcomeBackupPreview = parsed }
-                        .onFailure { err ->
-                            welcomeError = err.localizedMessage ?: "El respaldo no es válido o está dañado"
-                        }
-                    isCreatingProfile = false
-                }
-            },
-            onConfirmRestoreBackup = { parsed ->
-                scope.launch {
-                    isCreatingProfile = true
-                    welcomeError = null
-                    profileRepo.importBackup(parsed, ImportMode.REPLACE)
-                        .onSuccess { welcomeBackupPreview = null }
-                        .onFailure { err ->
-                            welcomeError = err.localizedMessage ?: "No se pudo restaurar el respaldo"
-                        }
-                    isCreatingProfile = false
-                }
-            },
-            onDismissBackupPreview = { welcomeBackupPreview = null },
-            onClearError = { welcomeError = null }
-        )
-    } else {
-        LixdoraMainShell(profileRepo = profileRepo)
-    }
+    LixdoraMainShell(profileRepo = profileRepo)
 }
 
 @Composable
@@ -233,6 +207,29 @@ private fun LixdoraMainShell(
     val isBackupBusy by viewModel.isBackupBusy.collectAsStateWithLifecycle()
     val pendingImportPreview by viewModel.pendingImportPreview.collectAsStateWithLifecycle()
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
+    val needsFirstLaunchNotice by profileRepo.needsFirstLaunchNotice.collectAsStateWithLifecycle()
+    val availableUpdate by viewModel.availableUpdate.collectAsStateWithLifecycle()
+    val isCheckingUpdate by viewModel.isCheckingUpdate.collectAsStateWithLifecycle()
+    val updateCheckNotice by viewModel.updateCheckNotice.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+
+    val quickRestoreContract = remember {
+        object : ActivityResultContracts.OpenDocument() {
+            override fun createIntent(context: Context, input: Array<String>): Intent {
+                return super.createIntent(context, input).also {
+                    LixdoraBackupManager.applyDownloadsInitialUri(it)
+                }
+            }
+        }
+    }
+    val quickRestoreLauncher = rememberLauncherForActivityResult(
+        contract = quickRestoreContract
+    ) { uri ->
+        if (uri != null) {
+            profileRepo.markFirstLaunchNoticeSeen()
+            viewModel.inspectBackupForImport(uri)
+        }
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(statusBanner) {
@@ -457,13 +454,16 @@ private fun LixdoraMainShell(
                                 historyCount = historyCount,
                                 isSavingProfile = isSavingProfile,
                                 preferredAudio = preferredAudio,
+                                isCheckingUpdate = isCheckingUpdate,
+                                updateCheckNotice = updateCheckNotice,
                                 onPreferredAudioChange = viewModel::setPreferredAudio,
                                 onSaveProfile = viewModel::updateProfile,
                                 onOpenBackup = {
                                     navController.navigate(BackupRoute) {
                                         launchSingleTop = true
                                     }
-                                }
+                                },
+                                onCheckUpdates = { viewModel.checkForUpdates(manual = true) }
                             )
                         }
 
@@ -565,5 +565,148 @@ private fun LixdoraMainShell(
                 }
             }
         }
+    }
+
+    if (needsFirstLaunchNotice && availableUpdate == null) {
+        AlertDialog(
+            onDismissRequest = { profileRepo.markFirstLaunchNoticeSeen() },
+            containerColor = PlumSurface,
+            titleContentColor = Color.White,
+            textContentColor = SoftLavender,
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.Favorite,
+                    contentDescription = null,
+                    tint = NeonVioletGlow
+                )
+            },
+            title = { Text("¡Gracias por usar Lixdora!") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Muchas gracias por descargar y probar la app. Seguimos mejorándola día a día, por lo que aún puede tener algunos crasheos ocasionales.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White
+                    )
+                    Text(
+                        text = "Tus doramas y tu perfil se guardan automáticamente en tu dispositivo y en Descargas/Lixdora/${LixdoraBackupManager.AUTO_BACKUP_FILE_NAME}.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SoftLavender
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            quickRestoreLauncher.launch(
+                                arrayOf("application/json", "application/zip", "application/octet-stream", "*/*")
+                            )
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, PlumBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("first_launch_restore_backup_button")
+                    ) {
+                        Icon(Icons.Rounded.UploadFile, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("¿Tenías datos guardados? Recuperar", color = SoftLavender)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { profileRepo.markFirstLaunchNoticeSeen() },
+                    colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
+                    modifier = Modifier.testTag("first_launch_dismiss_button")
+                ) {
+                    Text("Entendido", color = Color.White)
+                }
+            }
+        )
+    }
+
+    if (pendingImportPreview != null && currentDestination?.hasRoute<BackupRoute>() != true) {
+        val preview = pendingImportPreview!!
+        AlertDialog(
+            onDismissRequest = viewModel::dismissImportPreview,
+            containerColor = PlumSurface,
+            titleContentColor = Color.White,
+            textContentColor = SoftLavender,
+            title = { Text("Restaurar respaldo guardado") },
+            text = {
+                Text(
+                    text = "Perfil: ${preview.profile.displayName}\n• ${preview.watchlist.size} en Mi Lista\n• ${preview.watchHistory.size} en historial",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color.White
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = { viewModel.confirmImportBackup(ImportMode.REPLACE) },
+                    colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet)
+                ) {
+                    Text("Restaurar datos", color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::dismissImportPreview) {
+                    Text("Cancelar", color = TextSecondary)
+                }
+            }
+        )
+    }
+
+    if (availableUpdate != null) {
+        val info = availableUpdate!!
+        AlertDialog(
+            onDismissRequest = viewModel::dismissUpdateDialog,
+            containerColor = PlumSurface,
+            titleContentColor = Color.White,
+            textContentColor = SoftLavender,
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.SystemUpdate,
+                    contentDescription = null,
+                    tint = NeonVioletGlow
+                )
+            },
+            title = { Text("Nueva versión disponible: v${info.versionName}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Actualiza directamente encima de tu instalación actual sin desinstalar la app. Tus doramas, favoritos e historial se mantendrán intactos.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White
+                    )
+                    if (info.releaseNotes.isNotBlank()) {
+                        Text(
+                            text = info.releaseNotes.take(260),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val url = info.preferredInstallUrl
+                        if (url.isNotBlank()) {
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                            }
+                        }
+                        viewModel.dismissUpdateDialog()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
+                    modifier = Modifier.testTag("update_now_button")
+                ) {
+                    Text("Actualizar ahora", color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::dismissUpdateDialog) {
+                    Text("Más tarde", color = TextSecondary)
+                }
+            }
+        )
     }
 }

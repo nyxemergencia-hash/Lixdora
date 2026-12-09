@@ -20,8 +20,12 @@ import com.example.data.local.db.WatchlistEntity
 import com.example.model.DoramaSummary
 import com.example.model.LocalProgressEntry
 import com.example.model.LocalWatchlistEntry
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -30,6 +34,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -43,11 +48,20 @@ class LocalProfileRepository private constructor(
     private val legacyGuestStore: GuestPreferencesStore
 ) {
     private val dao = database.lixdoraDao()
+    private val mirrorScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile
+    private var mirrorJob: Job? = null
+    private val snapshotPrefs by lazy {
+        appContext.getSharedPreferences(SNAPSHOT_PREFS_NAME, Context.MODE_PRIVATE)
+    }
     private val avatarsDir: File
         get() = File(appContext.filesDir, "avatars")
 
     private val _isInitialized = MutableStateFlow(false)
     val isInitialized: StateFlow<Boolean> = _isInitialized.asStateFlow()
+
+    private val _needsFirstLaunchNotice = MutableStateFlow(false)
+    val needsFirstLaunchNotice: StateFlow<Boolean> = _needsFirstLaunchNotice.asStateFlow()
 
     val onboardingCompleted: Flow<Boolean> = dao.observeSettings().map { settings ->
         settings?.onboardingCompleted == true
@@ -117,9 +131,14 @@ class LocalProfileRepository private constructor(
         _isInitialized.value = true
     }
 
+    fun markFirstLaunchNoticeSeen() {
+        _needsFirstLaunchNotice.value = false
+        snapshotPrefs.edit().putBoolean(KEY_WELCOME_NOTICE_SEEN, true).apply()
+    }
+
     /**
-     * Detects existing profiles in Room (including after an Android Auto Backup restore or app update)
-     * and prevents showing onboarding again or overwriting restored data with an empty profile.
+     * Detects existing profiles in Room, SharedPreferences Auto Backup snapshot,
+     * or Descargas/Lixdora auto-saved files, restoring transparently without duplicating data.
      */
     private suspend fun ensureRestoredAndMigrated() {
         val legacyWatchlist = runCatching { legacyGuestStore.observeWatchlist(null).first() }
@@ -154,7 +173,21 @@ class LocalProfileRepository private constructor(
                     )
                 }
                 mergeLegacyIntoProfile(restoredActive.id, legacyWatchlist, legacyHistory)
-            } else if (legacyWatchlist.isNotEmpty() || legacyHistory.isNotEmpty()) {
+                _needsFirstLaunchNotice.value = false
+                return@withTransaction
+            }
+
+            // Try restoring from SharedPreferences snapshot or MediaStore Downloads auto-backup
+            val autoSnapshot = readSnapshotBackupFromPrefs()
+                ?: LixdoraBackupManager.tryReadAutoBackupFromDownloads(appContext)
+
+            if (autoSnapshot != null) {
+                restoreParsedBackupInTransaction(autoSnapshot, now, eventLabel = "AUTO_RESTORED")
+                _needsFirstLaunchNotice.value = false
+                return@withTransaction
+            }
+
+            if (legacyWatchlist.isNotEmpty() || legacyHistory.isNotEmpty()) {
                 // Upgrade from older app version preserving existing user data automatically
                 val upgradedId = UUID.randomUUID().toString()
                 dao.upsertProfile(
@@ -189,8 +222,63 @@ class LocalProfileRepository private constructor(
                         occurredAtEpochMs = now
                     )
                 )
+                _needsFirstLaunchNotice.value = false
             }
         }
+    }
+
+    private suspend fun restoreParsedBackupInTransaction(
+        parsed: ParsedLixdoraBackup,
+        now: Long,
+        eventLabel: String
+    ): LocalProfileEntity {
+        dao.deactivateAllProfiles()
+        if (parsed.avatarBytes != null && parsed.avatarBytes.isNotEmpty()) {
+            writeAvatarBytes(parsed.profile.id, parsed.avatarBytes)
+        }
+        val restored = parsed.profile.copy(
+            avatarToken = if (parsed.avatarBytes != null && parsed.avatarBytes.isNotEmpty()) {
+                "local:avatar"
+            } else {
+                parsed.profile.avatarToken
+            },
+            updatedAtEpochMs = now,
+            isActive = true
+        )
+        dao.upsertProfile(restored)
+        dao.deleteAllWatchlistForProfile(restored.id)
+        dao.deleteAllHistoryForProfile(restored.id)
+        dao.deleteAllActivityLogsForProfile(restored.id)
+
+        if (parsed.watchlist.isNotEmpty()) {
+            dao.upsertWatchlistItems(parsed.watchlist.map { it.copy(profileId = restored.id) })
+        }
+        if (parsed.watchHistory.isNotEmpty()) {
+            dao.upsertHistoryItems(parsed.watchHistory.map { it.copy(profileId = restored.id) })
+        }
+        if (parsed.activityLogs.isNotEmpty()) {
+            dao.insertActivityLogs(parsed.activityLogs.map { it.copy(profileId = restored.id) })
+        }
+        dao.upsertSettings(
+            AppSettingsEntity(
+                id = 1,
+                onboardingCompleted = true,
+                activeProfileId = restored.id,
+                updatedAtEpochMs = now
+            )
+        )
+        dao.insertActivityLog(
+            ActivityLogEntity(
+                id = UUID.randomUUID().toString(),
+                profileId = restored.id,
+                eventType = eventLabel,
+                targetSlug = restored.id,
+                targetTitle = restored.displayName,
+                detail = "Perfil restaurado automáticamente en el dispositivo",
+                occurredAtEpochMs = now
+            )
+        )
+        return restored
     }
 
     private suspend fun mergeLegacyIntoProfile(
@@ -244,12 +332,15 @@ class LocalProfileRepository private constructor(
         }
     }
 
-    suspend fun createInitialProfile(requestedName: String = ""): LocalProfileEntity =
+    suspend fun createInitialProfile(
+        requestedName: String = "",
+        markFreshLaunchNotice: Boolean = false
+    ): LocalProfileEntity =
         withContext(Dispatchers.IO) {
             val cleanName = requestedName.trim().take(40).ifBlank { "Mi Perfil" }
             val now = System.currentTimeMillis()
 
-            database.withTransaction {
+            val resultProfile = database.withTransaction {
                 // Guard against duplicate creation if a profile already exists or was restored
                 val existing = dao.getAllProfiles()
                 if (existing.isNotEmpty()) {
@@ -298,8 +389,13 @@ class LocalProfileRepository private constructor(
                         occurredAtEpochMs = now
                     )
                 )
+                if (markFreshLaunchNotice && !snapshotPrefs.getBoolean(KEY_WELCOME_NOTICE_SEEN, false)) {
+                    _needsFirstLaunchNotice.value = true
+                }
                 newProfile
             }
+            scheduleDeviceMirrorSync(immediate = true)
+            resultProfile
         }
 
     suspend fun updateProfile(
@@ -340,7 +436,9 @@ class LocalProfileRepository private constructor(
                     )
                 )
             }
-            updated
+            updated.also {
+                scheduleDeviceMirrorSync()
+            }
         }
     }
 
@@ -351,6 +449,7 @@ class LocalProfileRepository private constructor(
         database.withTransaction {
             dao.upsertProfile(active.copy(preferredAudio = cleanAudio, updatedAtEpochMs = now))
         }
+        scheduleDeviceMirrorSync()
     }
 
     suspend fun setAutoSkipIntro(enabled: Boolean) = withContext(Dispatchers.IO) {
@@ -359,6 +458,7 @@ class LocalProfileRepository private constructor(
         database.withTransaction {
             dao.upsertProfile(active.copy(autoSkipIntro = enabled, updatedAtEpochMs = now))
         }
+        scheduleDeviceMirrorSync()
     }
 
     suspend fun toggleWatchlist(item: DoramaSummary): Boolean = withContext(Dispatchers.IO) {
@@ -406,6 +506,8 @@ class LocalProfileRepository private constructor(
                 )
                 true
             }
+        }.also {
+            scheduleDeviceMirrorSync()
         }
     }
 
@@ -441,6 +543,7 @@ class LocalProfileRepository private constructor(
                 )
             )
         }
+        scheduleDeviceMirrorSync()
     }
 
     suspend fun exportBackupToUri(uri: Uri, format: BackupFormat): Result<ExportResultSummary> =
@@ -610,6 +713,28 @@ class LocalProfileRepository private constructor(
                     )
                 )
                 effectiveProfile
+            }.also {
+                markFirstLaunchNoticeSeen()
+                scheduleDeviceMirrorSync(immediate = true)
+            }
+        }
+    }
+
+    private fun readSnapshotBackupFromPrefs(): ParsedLixdoraBackup? {
+        val raw = snapshotPrefs.getString(KEY_SNAPSHOT_JSON, null)?.takeIf { it.isNotBlank() } ?: return null
+        return LixdoraBackupManager.parseAndValidateBackup(raw.toByteArray(Charsets.UTF_8)).getOrNull()
+    }
+
+    private fun scheduleDeviceMirrorSync(immediate: Boolean = false) {
+        mirrorJob?.cancel()
+        mirrorJob = mirrorScope.launch {
+            if (!immediate) delay(900L)
+            runCatching {
+                val bundle = prepareExportBundle(BackupFormat.JSON)
+                snapshotPrefs.edit().putString(KEY_SNAPSHOT_JSON, bundle.jsonPayload).apply()
+                LixdoraBackupManager.upsertAutoBackupToDownloads(appContext, bundle.jsonPayload)
+            }.onFailure { err ->
+                Log.w(TAG, "Auto-mirror sync skipped", err)
             }
         }
     }
@@ -708,6 +833,9 @@ class LocalProfileRepository private constructor(
 
     companion object {
         private const val TAG = "LocalProfileRepo"
+        internal const val SNAPSHOT_PREFS_NAME = "lixdora_auto_snapshot_prefs"
+        internal const val KEY_SNAPSHOT_JSON = "snapshot_json"
+        internal const val KEY_WELCOME_NOTICE_SEEN = "welcome_notice_seen"
 
         @Volatile
         private var INSTANCE: LocalProfileRepository? = null

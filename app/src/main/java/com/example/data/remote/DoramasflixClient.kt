@@ -343,7 +343,6 @@ class DoramasflixClient {
     suspend fun fetchHomeFeed(): HomeFeed = withContext(Dispatchers.Default) {
         coroutineScope {
             val homeHtmlDef = async { fetchOptionalHtml(HOME_SUB_ES_URL, useCache = false) }
-            val mainRootDef = async { fetchOptionalHtml(BASE_URL, useCache = true) }
             val topPopDef = async { fetchDoramaGraphQlPage(page = 1, limit = 48, sort = "POPULARITY_DESC") }
             val popPage2Def = async { fetchDoramaGraphQlPage(page = 2, limit = 48, sort = "POPULARITY_DESC") }
             val popPage3Def = async { fetchDoramaGraphQlPage(page = 3, limit = 48, sort = "POPULARITY_DESC") }
@@ -353,7 +352,6 @@ class DoramasflixClient {
             val moviesPage1Def = async { fetchMovieGraphQlPage(page = 1, limit = 36, sort = "POPULARITY_DESC") }
 
             val html = homeHtmlDef.await()
-            val rootHtml = mainRootDef.await()
             val topPop1 = topPopDef.await()?.items.orEmpty()
             val pop2 = popPage2Def.await()?.items.orEmpty()
             val pop3 = popPage3Def.await()?.items.orEmpty()
@@ -362,21 +360,30 @@ class DoramasflixClient {
             val mafiaCrimeList = mafiaCrimeDef.await()?.items.orEmpty()
             val gqlMovies = moviesPage1Def.await()?.items.orEmpty()
 
-            if (html.isBlank() && rootHtml.isBlank() && topPop1.isEmpty()) {
-                throw IllegalStateException("No se pudo conectar con Doramasflix")
-            }
-
             discoverGenresFromHtml(html)
-            discoverGenresFromHtml(rootHtml)
 
-            val rscText = extractRscPayload(html.ifBlank { rootHtml })
-            val featuredFromSlides = parseHeroSlides(rscText).ifEmpty {
-                parseHeroSlides(extractRscPayload(rootHtml))
-            }
+            val rscText = extractRscPayload(html)
+            var featuredFromSlides = parseHeroSlides(rscText)
             val homeCards = parseAnchorCards(html)
-            val rootCards = parseAnchorCards(rootHtml)
-            val recentEpisodes = parseRecentEpisodes(html)
-                .ifEmpty { parseRecentEpisodes(rootHtml) }
+            var recentEpisodes = parseRecentEpisodes(html)
+            var rootCards: List<DoramaSummary> = emptyList()
+
+            if (html.isBlank() || featuredFromSlides.isEmpty() || recentEpisodes.isEmpty()) {
+                val rootHtml = fetchOptionalHtml(BASE_URL, useCache = true)
+                if (html.isBlank() && rootHtml.isBlank() && topPop1.isEmpty()) {
+                    throw IllegalStateException("No se pudo conectar con Doramasflix")
+                }
+                discoverGenresFromHtml(rootHtml)
+                if (featuredFromSlides.isEmpty()) {
+                    featuredFromSlides = parseHeroSlides(extractRscPayload(rootHtml))
+                }
+                if (recentEpisodes.isEmpty()) {
+                    recentEpisodes = parseRecentEpisodes(rootHtml)
+                }
+                if (rootHtml.isNotBlank()) {
+                    rootCards = parseAnchorCards(rootHtml)
+                }
+            }
 
             val doramas = (recentDoramas.take(12) + topPop1 + pop2 + pop3 + homeCards + rootCards)
                 .filter { it.contentType == "dorama" }

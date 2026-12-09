@@ -8,8 +8,8 @@ class ExampleUnitTest {
   @Test
   fun appVersionAndDocIdSanitizationWork() {
     assertEquals("com.aistudio.lixdora.kxvmqr", BuildConfig.APPLICATION_ID)
-    assertEquals("1.1.0", BuildConfig.VERSION_NAME)
-    assertEquals(2, BuildConfig.VERSION_CODE)
+    assertEquals("1.2.0", BuildConfig.VERSION_NAME)
+    assertEquals(3, BuildConfig.VERSION_CODE)
     assertEquals("good-partner_2x1", sanitizeFirestoreDocId("good-partner/2x1"))
   }
 }

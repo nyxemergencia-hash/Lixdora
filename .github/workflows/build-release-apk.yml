@@ -105,6 +105,7 @@ jobs:
         env:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          LIXDORA_UPDATE_URL: "https://api.github.com/repos/${{ github.repository }}/releases/latest"
         run: |
           $GRADLE_CMD :app:assembleDebug --no-daemon
           if [ "$HAS_RELEASE_KEYSTORE" = "true" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then

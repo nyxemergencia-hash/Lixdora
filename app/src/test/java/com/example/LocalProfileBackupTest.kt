@@ -40,6 +40,10 @@ class LocalProfileBackupTest {
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
+        context.getSharedPreferences(LocalProfileRepository.SNAPSHOT_PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .clear()
+            .commit()
         db = Room.inMemoryDatabaseBuilder(context, LixdoraDatabase::class.java)
             .allowMainThreadQueries()
             .build()
@@ -198,5 +202,55 @@ class LocalProfileBackupTest {
         } finally {
             freshDb.close()
         }
+    }
+
+    @Test
+    fun `empty Room database automatically restores profile and watchlist from SharedPreferences auto snapshot`() = runBlocking {
+        val originalId = UUID.randomUUID().toString()
+        val now = System.currentTimeMillis()
+        val profile = LocalProfileEntity(
+            id = originalId,
+            displayName = "Reinstalado",
+            avatarToken = "preset:neon_spark",
+            preferredAudio = "lat",
+            autoSkipIntro = true,
+            createdAtEpochMs = now - 5_000L,
+            updatedAtEpochMs = now,
+            isActive = true
+        )
+        val watchlist = listOf(
+            WatchlistEntity(
+                profileId = originalId,
+                slug = "goblin",
+                title = "Goblin",
+                posterUrl = "",
+                contentType = "dorama",
+                year = "2016",
+                isFavorite = true,
+                savedAtEpochMs = now
+            )
+        )
+        val snapshotJson = LixdoraBackupManager.buildBackupJson(
+            profile = profile,
+            watchlist = watchlist,
+            watchHistory = emptyList(),
+            activityLogs = emptyList(),
+            avatarBytes = null
+        )
+        context.getSharedPreferences(LocalProfileRepository.SNAPSHOT_PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(LocalProfileRepository.KEY_SNAPSHOT_JSON, snapshotJson)
+            .commit()
+
+        val repo = LocalProfileRepository.createForTesting(context, db, guestStore)
+        repo.initialize()
+
+        assertTrue(repo.onboardingCompleted.first())
+        val active = repo.activeProfile.first()
+        assertNotNull(active)
+        assertEquals(originalId, active?.id)
+        assertEquals("Reinstalado", active?.displayName)
+        assertEquals(1, repo.watchlist.first().size)
+        assertEquals("goblin", repo.watchlist.first().first().slug)
     }
 }

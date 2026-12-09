@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -73,6 +74,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.BuildConfig
 import com.example.data.local.db.LocalProfileEntity
 import com.example.ui.theme.DeepVioletContainer
 import com.example.ui.theme.ElectricViolet
@@ -109,9 +111,12 @@ fun ProfileScreen(
     historyCount: Int,
     isSavingProfile: Boolean,
     preferredAudio: String,
+    isCheckingUpdate: Boolean,
+    updateCheckNotice: String?,
     onPreferredAudioChange: (String) -> Unit,
     onSaveProfile: (displayName: String, selectedPhotoToken: String?, pickedImageUri: Uri?) -> Unit,
-    onOpenBackup: () -> Unit
+    onOpenBackup: () -> Unit,
+    onCheckUpdates: () -> Unit
 ) {
     val context = LocalContext.current
 
@@ -491,6 +496,78 @@ fun ProfileScreen(
                     contentDescription = "Abrir respaldos",
                     tint = SoftLavender
                 )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // Versión actual y búsqueda de actualizaciones sin desinstalar
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            color = PlumSurface,
+            border = BorderStroke(1.dp, PlumBorder)
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SystemUpdate,
+                        contentDescription = null,
+                        tint = NeonVioletGlow
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Actualizaciones de Lixdora",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = Color.White
+                        )
+                        Text(
+                            text = "Versión v${BuildConfig.VERSION_NAME} (Compilación ${BuildConfig.VERSION_CODE})",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SoftLavender
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onCheckUpdates,
+                        enabled = !isCheckingUpdate,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, ElectricViolet.copy(alpha = 0.7f)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = DeepVioletContainer.copy(alpha = 0.4f),
+                            contentColor = SoftLavender
+                        ),
+                        modifier = Modifier.testTag("profile_check_update_button")
+                    ) {
+                        if (isCheckingUpdate) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                color = SoftLavender,
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Text("Buscar")
+                        }
+                    }
+                }
+                if (!updateCheckNotice.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = updateCheckNotice,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                } else {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Las nuevas versiones se instalan encima sin desinstalar ni borrar tus datos.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                }
             }
         }
 

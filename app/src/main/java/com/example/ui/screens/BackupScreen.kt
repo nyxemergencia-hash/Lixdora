@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.BackHandler
@@ -129,8 +131,17 @@ fun BackupScreen(
         }
     }
 
+    val openBackupContract = remember {
+        object : ActivityResultContracts.OpenDocument() {
+            override fun createIntent(context: Context, input: Array<String>): Intent {
+                return super.createIntent(context, input).also {
+                    LixdoraBackupManager.applyDownloadsInitialUri(it)
+                }
+            }
+        }
+    }
     val openBackupLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
+        contract = openBackupContract
     ) { uri ->
         if (uri != null) {
             onSelectBackupForImport(uri)
@@ -193,7 +204,7 @@ fun BackupScreen(
                     )
                     Spacer(modifier = Modifier.width(12.dp))
                     Text(
-                        text = "Tu perfil local está protegido con respaldo automático de Android y copias portables .json / .zip con verificación SHA-256.",
+                        text = "Tu perfil se guarda automáticamente en el dispositivo, en Auto Backup de Android y en Descargas/Lixdora/${LixdoraBackupManager.AUTO_BACKUP_FILE_NAME}.",
                         style = MaterialTheme.typography.bodySmall,
                         color = SoftLavender
                     )

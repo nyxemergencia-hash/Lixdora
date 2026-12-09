@@ -1,9 +1,13 @@
 package com.example.data.local.backup
 
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.util.Base64
 import com.example.data.local.db.ActivityLogEntity
@@ -56,6 +60,7 @@ object LixdoraBackupManager {
 
     const val FORMAT_ID = "lixdora_profile_backup"
     const val CURRENT_SCHEMA_VERSION = 1
+    const val AUTO_BACKUP_FILE_NAME = "lixdora_autoguardado.json"
     private const val MAX_UNCOMPRESSED_BYTES = 5 * 1024 * 1024 // 5 MB
 
     fun suggestedFileName(format: BackupFormat, nowMs: Long = System.currentTimeMillis()): String {
@@ -235,6 +240,111 @@ object LixdoraBackupManager {
                 throw e
             }
             "Descargas/Lixdora/$fileName"
+        }
+    }
+
+    /**
+     * Updates a single fixed auto-backup file inside Descargas/Lixdora so user data stays
+     * stored on the device even if the app is later uninstalled.
+     */
+    fun upsertAutoBackupToDownloads(context: Context, jsonPayload: String): Result<Unit> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            return Result.success(Unit)
+        }
+        return runCatching {
+            val resolver = context.contentResolver
+            val relPath = "${Environment.DIRECTORY_DOWNLOADS}/Lixdora/"
+            val existingUri = findDownloadsFileUri(context, AUTO_BACKUP_FILE_NAME)
+
+            if (existingUri != null) {
+                runCatching {
+                    resolver.openOutputStream(existingUri, "wt")?.use { os ->
+                        os.write(jsonPayload.toByteArray(Charsets.UTF_8))
+                        os.flush()
+                    } ?: error("Null output stream")
+                    return@runCatching
+                }
+            }
+
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, AUTO_BACKUP_FILE_NAME)
+                put(MediaStore.Downloads.MIME_TYPE, "application/json")
+                put(MediaStore.Downloads.RELATIVE_PATH, relPath.trimEnd('/'))
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val itemUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("No se pudo guardar el respaldo automático.")
+            try {
+                resolver.openOutputStream(itemUri)?.use { os ->
+                    os.write(jsonPayload.toByteArray(Charsets.UTF_8))
+                    os.flush()
+                }
+                values.clear()
+                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                resolver.update(itemUri, values, null, null)
+            } catch (e: Exception) {
+                resolver.delete(itemUri, null, null)
+                throw e
+            }
+        }
+    }
+
+    fun tryReadAutoBackupFromDownloads(context: Context): ParsedLixdoraBackup? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        return runCatching {
+            val resolver = context.contentResolver
+            val projection = arrayOf(MediaStore.Downloads._ID, MediaStore.Downloads.DISPLAY_NAME)
+            val selection = "${MediaStore.Downloads.DISPLAY_NAME} LIKE ?"
+            val args = arrayOf("lixdora_autoguardado%.json")
+            resolver.query(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                projection,
+                selection,
+                args,
+                "${MediaStore.Downloads.DATE_MODIFIED} DESC"
+            )?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads._ID)
+                var best: ParsedLixdoraBackup? = null
+                while (cursor.moveToNext()) {
+                    val uri = ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cursor.getLong(idCol))
+                    val bytes = runCatching { resolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull() ?: continue
+                    val parsed = parseAndValidateBackup(bytes).getOrNull() ?: continue
+                    if (best == null || parsed.exportedAtEpochMs > best.exportedAtEpochMs) {
+                        best = parsed
+                    }
+                }
+                best
+            }
+        }.getOrNull()
+    }
+
+    private fun findDownloadsFileUri(context: Context, displayName: String): Uri? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        val resolver = context.contentResolver
+        val projection = arrayOf(MediaStore.Downloads._ID)
+        val selection = "${MediaStore.Downloads.DISPLAY_NAME} = ?"
+        val args = arrayOf(displayName)
+        return resolver.query(
+            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+            projection,
+            selection,
+            args,
+            "${MediaStore.Downloads.DATE_MODIFIED} DESC"
+        )?.use { cursor ->
+            if (!cursor.moveToFirst()) return@use null
+            val id = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Downloads._ID))
+            ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id)
+        }
+    }
+
+    fun applyDownloadsInitialUri(intent: Intent) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching {
+                val hintUri = Uri.parse(
+                    "content://com.android.externalstorage.documents/document/primary%3ADownload%2FLixdora"
+                )
+                intent.putExtra(DocumentsContract.EXTRA_INITIAL_URI, hintUri)
+            }
         }
     }
 

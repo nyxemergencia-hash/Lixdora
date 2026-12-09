@@ -1,5 +1,8 @@
 package com.example.model
 
+import androidx.compose.runtime.Immutable
+
+@Immutable
 data class DoramaSummary(
     val slug: String,
     val title: String,
@@ -11,11 +14,13 @@ data class DoramaSummary(
     val href: String = "/doramas/$slug"
 )
 
+@Immutable
 data class SeasonInfo(
     val seasonNumber: Int,
     val numberOfEpisodes: Int
 )
 
+@Immutable
 data class EpisodeItem(
     val id: String,
     val slug: String,
@@ -27,6 +32,7 @@ data class EpisodeItem(
     val href: String = "/capitulos/$slug"
 )
 
+@Immutable
 data class DoramaDetail(
     val slug: String,
     val title: String,
@@ -43,6 +49,7 @@ data class DoramaDetail(
     val episodes: List<EpisodeItem>
 )
 
+@Immutable
 data class VideoServer(
     val serverId: String,
     val serverName: String,
@@ -54,6 +61,7 @@ data class VideoServer(
     val priority: Int
 )
 
+@Immutable
 data class EpisodePlaybackData(
     val episodeSlug: String,
     val servers: List<VideoServer>,
@@ -62,6 +70,7 @@ data class EpisodePlaybackData(
     val nextEpisode: EpisodeItem?
 )
 
+@Immutable
 data class HomeFeed(
     val featured: List<DoramaSummary>,
     val topTenDoramas: List<DoramaSummary> = emptyList(),
@@ -72,12 +81,14 @@ data class HomeFeed(
     val movies: List<DoramaSummary>
 )
 
+@Immutable
 data class CatalogPage(
     val items: List<DoramaSummary>,
     val page: Int,
     val hasNextPage: Boolean
 )
 
+@Immutable
 data class LocalWatchlistEntry(
     val slug: String,
     val title: String,
@@ -87,6 +98,7 @@ data class LocalWatchlistEntry(
     val savedAtEpochMs: Long
 )
 
+@Immutable
 data class LocalProgressEntry(
     val doramaSlug: String,
     val doramaTitle: String,

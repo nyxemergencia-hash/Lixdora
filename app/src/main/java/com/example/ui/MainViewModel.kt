@@ -4,12 +4,16 @@ import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.data.local.LocalProfileRepository
 import com.example.data.local.backup.BackupFormat
 import com.example.data.local.backup.ImportMode
 import com.example.data.local.backup.ParsedLixdoraBackup
 import com.example.data.local.db.LocalProfileEntity
 import com.example.data.remote.DoramasflixClient
+import com.example.data.update.AppUpdateInfo
+import com.example.data.update.AppUpdateManager
+import com.example.data.update.UpdateCheckResult
 import com.example.model.DoramaDetail
 import com.example.model.DoramaSummary
 import com.example.model.EpisodeItem
@@ -89,6 +93,15 @@ class MainViewModel(
     private val _pendingImportPreview = MutableStateFlow<ParsedLixdoraBackup?>(null)
     val pendingImportPreview: StateFlow<ParsedLixdoraBackup?> = _pendingImportPreview.asStateFlow()
 
+    private val _availableUpdate = MutableStateFlow<AppUpdateInfo?>(null)
+    val availableUpdate: StateFlow<AppUpdateInfo?> = _availableUpdate.asStateFlow()
+
+    private val _isCheckingUpdate = MutableStateFlow(false)
+    val isCheckingUpdate: StateFlow<Boolean> = _isCheckingUpdate.asStateFlow()
+
+    private val _updateCheckNotice = MutableStateFlow<String?>(null)
+    val updateCheckNotice: StateFlow<String?> = _updateCheckNotice.asStateFlow()
+
     val activeProfile: StateFlow<LocalProfileEntity?> = profileRepo.activeProfile.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
@@ -151,7 +164,12 @@ class MainViewModel(
 
     init {
         loadHome(forceSpinner = true)
-        loadExploreCatalog("all")
+        if (BuildConfig.UPDATE_CHECK_URL.isNotBlank()) {
+            viewModelScope.launch {
+                delay(1500L)
+                checkForUpdates(manual = false)
+            }
+        }
     }
 
     fun loadHome(forceSpinner: Boolean = false) {
@@ -170,20 +188,51 @@ class MainViewModel(
                     homeDoramasPage = 3
                     _hasMoreHomeDoramas.value = feed.popularDoramas.size >= 40
                     _homeState.value = UiState.Success(feed)
+                    seedExploreFromHomeIfReady(feed)
                 }
                 .onFailure { err ->
                     if (err is CancellationException) throw err
                     Log.w(TAG, "Failed to load home feed", err)
                     if (_homeState.value !is UiState.Success) {
-                        _homeState.value = UiState.Error(
-                            err.localizedMessage ?: "No se pudo conectar con Doramasflix"
-                        )
+                        val msg = err.localizedMessage ?: "No se pudo conectar con Doramasflix"
+                        _homeState.value = UiState.Error(msg)
+                        if (_exploreItems.value is UiState.Loading) {
+                            _exploreItems.value = UiState.Error(msg)
+                        }
                     } else {
                         _statusBanner.value = "Error al actualizar catálogo en vivo"
                     }
                 }
             _isRefreshingHome.value = false
         }
+    }
+
+    private fun seedExploreFromHomeIfReady(feed: HomeFeed) {
+        if (_exploreFilter.value != "all" || _searchQuery.value.isNotBlank()) return
+        if (_exploreItems.value is UiState.Success) return
+        val combined = interleaveExploreItems(feed.popularDoramas, feed.movies)
+            .distinctBy { "${it.contentType}_${it.slug}" }
+        if (combined.isNotEmpty()) {
+            explorePage = 3
+            _hasMoreExplorePages.value = true
+            _exploreItems.value = UiState.Success(combined)
+        }
+    }
+
+    private fun interleaveExploreItems(
+        doramas: List<DoramaSummary>,
+        movies: List<DoramaSummary>
+    ): List<DoramaSummary> {
+        val result = ArrayList<DoramaSummary>(doramas.size + movies.size)
+        val max = maxOf(doramas.size, movies.size)
+        for (i in 0 until max) {
+            if (i < doramas.size) result.add(doramas[i])
+            if (i < movies.size && i % 2 == 0) result.add(movies[i])
+        }
+        for (i in movies.indices) {
+            if (i % 2 != 0) result.add(movies[i])
+        }
+        return result
     }
 
     fun loadMoreHomeDoramas() {
@@ -548,6 +597,39 @@ class MainViewModel(
 
     fun dismissImportPreview() {
         _pendingImportPreview.value = null
+    }
+
+    fun checkForUpdates(manual: Boolean = true) {
+        if (_isCheckingUpdate.value) return
+        viewModelScope.launch {
+            _isCheckingUpdate.value = true
+            when (val res = AppUpdateManager.checkForUpdate()) {
+                is UpdateCheckResult.UpdateAvailable -> {
+                    _availableUpdate.value = res.info
+                    _updateCheckNotice.value = "¡Nueva versión disponible: Lixdora v${res.info.versionName}!"
+                }
+                UpdateCheckResult.UpToDate -> {
+                    if (manual) {
+                        _updateCheckNotice.value = "Ya tienes la versión más reciente (v${BuildConfig.VERSION_NAME})."
+                    }
+                }
+                UpdateCheckResult.NotConfigured -> {
+                    if (manual) {
+                        _updateCheckNotice.value = "Compilación v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}). Las actualizaciones automáticas se activan en Releases de GitHub."
+                    }
+                }
+                is UpdateCheckResult.Failed -> {
+                    if (manual) {
+                        _updateCheckNotice.value = "No se pudo consultar actualizaciones (${res.message})."
+                    }
+                }
+            }
+            _isCheckingUpdate.value = false
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        _availableUpdate.value = null
     }
 
     fun showMessage(message: String) {

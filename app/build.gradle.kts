@@ -17,8 +17,14 @@ android {
     applicationId = "com.aistudio.lixdora.kxvmqr"
     minSdk = 24
     targetSdk = 36
-    versionCode = 2
-    versionName = "1.1.0"
+    versionCode = 3
+    versionName = "1.2.0"
+
+    val updateCheckUrl = (System.getenv("LIXDORA_UPDATE_URL") ?: "")
+      .trim()
+      .replace("\\", "\\\\")
+      .replace("\"", "\\\"")
+    buildConfigField("String", "UPDATE_CHECK_URL", "\"$updateCheckUrl\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
