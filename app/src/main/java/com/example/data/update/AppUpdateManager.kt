@@ -1,5 +1,9 @@
 package com.example.data.update
 
+import android.app.DownloadManager
+import android.content.Context
+import android.net.Uri
+import android.os.Environment
 import com.example.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -29,14 +33,6 @@ sealed interface UpdateCheckResult {
 object AppUpdateManager {
 
     private val BUILD_NUMBER_REGEX = Regex("""Build\s+(\d+)""", RegexOption.IGNORE_CASE)
-    private val GITHUB_API_REPO_REGEX = Regex(
-        """^https?://api\.github\.com/repos/([^/]+)/([^/]+)/releases(?:/latest)?/?(?:\?.*)?$""",
-        RegexOption.IGNORE_CASE
-    )
-    private val GITHUB_WEB_REPO_REGEX = Regex(
-        """^https?://(?:www\.)?github\.com/([^/]+)/([^/]+)/releases.*$""",
-        RegexOption.IGNORE_CASE
-    )
 
     private val httpClient by lazy {
         OkHttpClient.Builder()
@@ -44,18 +40,6 @@ object AppUpdateManager {
             .readTimeout(8, TimeUnit.SECONDS)
             .followRedirects(true)
             .build()
-    }
-
-    fun deriveWebReleasesUrl(endpointUrl: String = BuildConfig.UPDATE_CHECK_URL): String? {
-        val clean = endpointUrl.trim()
-        if (clean.isBlank()) return null
-        GITHUB_API_REPO_REGEX.find(clean)?.let { m ->
-            return "https://github.com/${m.groupValues[1]}/${m.groupValues[2]}/releases"
-        }
-        GITHUB_WEB_REPO_REGEX.find(clean)?.let { m ->
-            return "https://github.com/${m.groupValues[1]}/${m.groupValues[2]}/releases"
-        }
-        return null
     }
 
     suspend fun checkForUpdate(
@@ -75,7 +59,7 @@ object AppUpdateManager {
             when {
                 primaryResponse.code in 200..299 -> {
                     parsed = parseGitHubReleaseJson(primaryResponse.body)
-                        ?: throw IllegalStateException("Respuesta de actualización inválida")
+                        ?: return@withContext UpdateCheckResult.UpToDate
                 }
 
                 primaryResponse.code == 404 && cleanUrl.contains("/releases/latest", ignoreCase = true) -> {
@@ -95,20 +79,18 @@ object AppUpdateManager {
                         }
                         listResponse.code == 404 -> {
                             throw IllegalStateException(
-                                "El repositorio en GitHub está en privado o aún no tiene un Release público."
+                                "No hay actualizaciones públicas disponibles por ahora."
                             )
                         }
-                        else -> throw IllegalStateException("HTTP ${listResponse.code}")
+                        else -> throw IllegalStateException("No se pudo comprobar (código ${listResponse.code}).")
                     }
                 }
 
                 primaryResponse.code == 404 -> {
-                    throw IllegalStateException(
-                        "No se encontró un Release público en GitHub (revisa que el repositorio sea público y tenga un Release)."
-                    )
+                    throw IllegalStateException("No hay actualizaciones públicas disponibles por ahora.")
                 }
 
-                else -> throw IllegalStateException("HTTP ${primaryResponse.code}")
+                else -> throw IllegalStateException("No se pudo comprobar (código ${primaryResponse.code}).")
             }
 
             if (isUpdateAvailable(parsed.versionName, parsed.buildCode, currentVersionName, currentVersionCode)) {
@@ -126,7 +108,7 @@ object AppUpdateManager {
     private fun executeGet(url: String, currentVersionName: String): HttpTextResponse {
         val request = Request.Builder()
             .url(url)
-            .header("Accept", "application/vnd.github+json")
+            .header("Accept", "application/json, application/vnd.github+json")
             .header("User-Agent", "Lixdora-Android/$currentVersionName")
             .build()
 
@@ -168,38 +150,42 @@ object AppUpdateManager {
     }
 
     private fun parseGitHubReleaseObject(root: JSONObject): AppUpdateInfo? {
-        val rawTag = root.optString("tag_name").trim()
+        val rawTag = root.optString("tag_name").ifBlank { root.optString("versionName") }.trim()
         val cleanVersion = rawTag.removePrefix("v").removePrefix("V").trim()
         if (cleanVersion.isBlank()) return null
 
         val releaseName = root.optString("name").trim()
-        val body = root.optString("body").trim()
-        val htmlUrl = root.optString("html_url").trim()
+        val body = root.optString("body").ifBlank { root.optString("releaseNotes") }.trim()
 
-        val parsedBuildCode = BUILD_NUMBER_REGEX.find(releaseName)?.groupValues?.get(1)?.toIntOrNull()
+        val parsedBuildCode = root.optInt("buildCode", 0).takeIf { it > 0 }
+            ?: BUILD_NUMBER_REGEX.find(releaseName)?.groupValues?.get(1)?.toIntOrNull()
             ?: BUILD_NUMBER_REGEX.find(body)?.groupValues?.get(1)?.toIntOrNull()
             ?: 0
 
-        val assets = root.optJSONArray("assets")
-        var apkUrl: String? = null
-        if (assets != null) {
-            for (i in 0 until assets.length()) {
-                val asset = assets.optJSONObject(i) ?: continue
-                val name = asset.optString("name")
-                val downloadUrl = asset.optString("browser_download_url")
-                if (name.endsWith(".apk", ignoreCase = true) && downloadUrl.isNotBlank()) {
-                    apkUrl = downloadUrl
-                    break
+        var apkUrl: String? = root.optString("apkUrl").trim().takeIf { it.isNotBlank() }
+        if (apkUrl == null) {
+            val assets = root.optJSONArray("assets")
+            if (assets != null) {
+                for (i in 0 until assets.length()) {
+                    val asset = assets.optJSONObject(i) ?: continue
+                    val name = asset.optString("name")
+                    val downloadUrl = asset.optString("browser_download_url")
+                    if (name.endsWith(".apk", ignoreCase = true) && downloadUrl.isNotBlank()) {
+                        apkUrl = downloadUrl
+                        break
+                    }
                 }
             }
         }
+        // Only advertise an update when a direct APK download link exists (never redirect to GitHub web pages)
+        if (apkUrl.isNullOrBlank()) return null
 
         return AppUpdateInfo(
             versionName = cleanVersion,
             buildCode = parsedBuildCode,
             releaseNotes = body,
             apkDownloadUrl = apkUrl,
-            releasePageUrl = htmlUrl
+            releasePageUrl = ""
         )
     }
 
@@ -227,5 +213,31 @@ object AppUpdateManager {
             if (r != c) return r.compareTo(c)
         }
         return 0
+    }
+
+    fun startApkDownload(context: Context, info: AppUpdateInfo): Boolean {
+        val apkUrl = info.apkDownloadUrl?.trim()?.takeIf { it.isNotBlank() } ?: return false
+        val fileName = "Lixdora-v${info.versionName}.apk"
+        return runCatching {
+            val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+                ?: return false
+            val request = DownloadManager.Request(Uri.parse(apkUrl))
+                .setTitle("Lixdora v${info.versionName}")
+                .setDescription("Descargando actualización sin perder tus datos")
+                .setMimeType("application/vnd.android.package-archive")
+                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                .setAllowedOverMetered(true)
+                .setAllowedOverRoaming(true)
+
+            val setPublicOk = runCatching {
+                request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+            }.isSuccess
+            if (!setPublicOk) {
+                request.setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, fileName)
+            }
+
+            dm.enqueue(request)
+            true
+        }.getOrDefault(false)
     }
 }

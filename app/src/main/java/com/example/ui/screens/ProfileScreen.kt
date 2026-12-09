@@ -113,7 +113,6 @@ fun ProfileScreen(
     preferredAudio: String,
     isCheckingUpdate: Boolean,
     updateCheckNotice: String?,
-    releasesPageUrl: String? = null,
     onPreferredAudioChange: (String) -> Unit,
     onSaveProfile: (displayName: String, selectedPhotoToken: String?, pickedImageUri: Uri?) -> Unit,
     onOpenBackup: () -> Unit,
@@ -568,26 +567,6 @@ fun ProfileScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary
                     )
-                }
-                if (!releasesPageUrl.isNullOrBlank()) {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    OutlinedButton(
-                        onClick = {
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(releasesPageUrl)))
-                            }
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, PlumBorder),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("profile_open_releases_button")
-                    ) {
-                        Text(
-                            text = "Abrir página de descargas en GitHub",
-                            color = SoftLavender
-                        )
-                    }
                 }
             }
         }

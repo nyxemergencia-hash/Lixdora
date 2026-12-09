@@ -605,9 +605,6 @@ class MainViewModel(
         _pendingImportPreview.value = null
     }
 
-    val releasesPageUrl: String?
-        get() = AppUpdateManager.deriveWebReleasesUrl()
-
     fun checkForUpdates(manual: Boolean = true) {
         if (_isCheckingUpdate.value) return
         viewModelScope.launch {
@@ -624,7 +621,7 @@ class MainViewModel(
                 }
                 UpdateCheckResult.NotConfigured -> {
                     if (manual) {
-                        _updateCheckNotice.value = "Compilación v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}). Las actualizaciones automáticas se activan en Releases de GitHub."
+                        _updateCheckNotice.value = "Tienes instalada la versión v${BuildConfig.VERSION_NAME} (Compilación ${BuildConfig.VERSION_CODE})."
                     }
                 }
                 is UpdateCheckResult.Failed -> {

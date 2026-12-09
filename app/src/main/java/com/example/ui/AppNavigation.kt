@@ -81,6 +81,7 @@ import com.example.data.local.LocalProfileRepository
 import com.example.data.local.backup.ImportMode
 import com.example.data.local.backup.LixdoraBackupManager
 import com.example.data.remote.DoramasflixClient
+import com.example.data.update.AppUpdateManager
 import com.example.model.UiState
 import com.example.ui.screens.BackupScreen
 import com.example.ui.screens.DetailScreen
@@ -456,7 +457,6 @@ private fun LixdoraMainShell(
                                 preferredAudio = preferredAudio,
                                 isCheckingUpdate = isCheckingUpdate,
                                 updateCheckNotice = updateCheckNotice,
-                                releasesPageUrl = viewModel.releasesPageUrl,
                                 onPreferredAudioChange = viewModel::setPreferredAudio,
                                 onSaveProfile = viewModel::updateProfile,
                                 onOpenBackup = {
@@ -689,10 +689,15 @@ private fun LixdoraMainShell(
             confirmButton = {
                 Button(
                     onClick = {
-                        val url = info.preferredInstallUrl
-                        if (url.isNotBlank()) {
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        val started = AppUpdateManager.startApkDownload(context, info)
+                        if (started) {
+                            viewModel.showMessage("Descargando Lixdora v${info.versionName}… Toca la notificación al terminar para instalar.")
+                        } else {
+                            val apkUrl = info.apkDownloadUrl.orEmpty()
+                            if (apkUrl.isNotBlank()) {
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(apkUrl)))
+                                }
                             }
                         }
                         viewModel.dismissUpdateDialog()

@@ -89,14 +89,35 @@ class AppUpdateManagerTest {
     }
 
     @Test
-    fun `deriveWebReleasesUrl converts api endpoint to github web releases page`() {
-        assertEquals(
-            "https://github.com/lilyx/Lixdora/releases",
-            AppUpdateManager.deriveWebReleasesUrl("https://api.github.com/repos/lilyx/Lixdora/releases/latest")
-        )
-        assertEquals(
-            null,
-            AppUpdateManager.deriveWebReleasesUrl("")
-        )
+    fun `parseGitHubReleaseJson ignores releases without direct apk asset`() {
+        val noApkJson = """
+            {
+              "tag_name": "v1.3.0",
+              "name": "Lixdora v1.3.0 (Build 4)",
+              "html_url": "https://github.com/example/Lixdora/releases/tag/v1.3.0",
+              "draft": false,
+              "assets": []
+            }
+        """.trimIndent()
+
+        assertEquals(null, AppUpdateManager.parseGitHubReleaseJson(noApkJson))
+    }
+
+    @Test
+    fun `parseGitHubReleaseJson supports direct custom update json manifest`() {
+        val customJson = """
+            {
+              "versionName": "1.4.0",
+              "buildCode": 5,
+              "releaseNotes": "Actualización directa",
+              "apkUrl": "https://cdn.example.com/lixdora/Lixdora-v1.4.0.apk"
+            }
+        """.trimIndent()
+
+        val parsed = AppUpdateManager.parseGitHubReleaseJson(customJson)
+        assertNotNull(parsed)
+        assertEquals("1.4.0", parsed?.versionName)
+        assertEquals(5, parsed?.buildCode)
+        assertEquals("https://cdn.example.com/lixdora/Lixdora-v1.4.0.apk", parsed?.preferredInstallUrl)
     }
 }
