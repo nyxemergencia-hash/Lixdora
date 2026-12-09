@@ -45,9 +45,11 @@ class LixdoraApplication : Application(), ImageLoaderFactory {
     @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            activeClientRef?.get()?.trimCaches()
+        }
         if (level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE) {
             runCatching { imageLoader.memoryCache?.clear() }
-            activeClientRef?.get()?.trimCaches()
         }
     }
 

@@ -99,6 +99,79 @@ class DoramasflixClient(
             }
         """
 
+        private const val GQL_DETAIL_EPISODE_SLUG = """
+            query EpisodeDetailSlug(${'$'}slug: String!) {
+              detailEpisode(filter: { slug: ${'$'}slug }) {
+                _id
+                slug
+              }
+            }
+        """
+
+        private const val GQL_EPISODE_LINKS = """
+            query EpisodeLinksOnline(${'$'}episode_id: ID!) {
+              getEpisodeLinks(id: ${'$'}episode_id, app: "com.asiapp.doramasgo") {
+                links_online {
+                  server
+                  lang
+                  link
+                }
+              }
+            }
+        """
+
+        private const val GQL_DETAIL_MOVIE_SLUG = """
+            query DetailMovieSlug(${'$'}slug: String!) {
+              detailMovie(filter: { slug: ${'$'}slug }) {
+                _id
+                slug
+                links_online {
+                  lang
+                  link
+                  server
+                }
+              }
+            }
+        """
+
+        private const val GQL_MOVIE_LINKS = """
+            query MovieLinks(${'$'}movie_id: ID!) {
+              getMovieLinks(id: ${'$'}movie_id, app: "com.asiapp.doramasgo") {
+                links_online {
+                  lang
+                  link
+                  server
+                }
+              }
+            }
+        """
+
+        private const val GQL_DETAIL_DORAMA_SLUG = """
+            query DetailDoramaSlug(${'$'}slug: String!) {
+              detailDorama(filter: { slug: ${'$'}slug }) {
+                _id
+                slug
+              }
+            }
+        """
+
+        private const val GQL_PAGINATION_EPISODE = """
+            query EpisodesPagination(${'$'}page: Int!, ${'$'}serie_id: ID!, ${'$'}season_number: Int!, ${'$'}limit: Int!) {
+              paginationEpisode(page: ${'$'}page, limit: ${'$'}limit, filter: { serie_id: ${'$'}serie_id, season_number: ${'$'}season_number }) {
+                items {
+                  _id
+                  slug
+                  name
+                  name_es
+                  episode_number
+                  season_number
+                  still_path
+                  date_string
+                }
+              }
+            }
+        """
+
         private val CARD_REGEX = Regex(
             """<a\b([^>]*href="(/(doramas|peliculas)/([^"?#]+))"[^>]*)>(.*?)</a>""",
             setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
@@ -131,13 +204,223 @@ class DoramasflixClient(
         private val STATUS_REGEX = Regex("""Estado</dt><dd[^>]*>([^<]+)</dd>""")
         private val RELEASE_DATE_YEAR_REGEX = Regex(""""release_date":"(\d{4})"""")
         private val BODY_YEAR_REGEX = Regex("""\b(19\d{2}|20\d{2})\b""")
+        private val SERVER_OBJECT_REGEX = Regex(
+            """\{[^{}]*"link"\s*:\s*"(https?:\\?/\\?/embedshortener\.co\\?/e\\?/([^"]+))"[^{}]*\}"""
+        )
+        private val SERVER_FIELD_REGEX = Regex(""""server"\s*:\s*"?([^",}]+)"?""")
+        private val LANG_FIELD_REGEX = Regex(""""lang"\s*:\s*"?([^",}]+)"?""")
         private val SERVER_TOKEN_REGEX = Regex(
-            """"server":"([^"]+)","lang":"([^"]+)"[^\}]*?"link":"(https://embedshortener\.co/e/([^"]+))""""
+            """"server"\s*:\s*"?([^",}]+)"?\s*,\s*"lang"\s*:\s*"?([^",}]+)"?[^\}]*?"link"\s*:\s*"(https?://embedshortener\.co/e/([^"]+))""""
         )
         private val SERVER_ALT_REGEX = Regex(
-            """"link":"(https://embedshortener\.co/e/([^"]+))""""
+            """"link"\s*:\s*"(https?://embedshortener\.co/e/([^"]+))""""
         )
         private val URL_HOST_REGEX = Regex("""https?://(?:www\.)?([^/]+)""")
+
+        internal fun parseServersFromPayload(
+            rsc: String,
+            fallbackHtml: String = ""
+        ): List<VideoServer> {
+            val fromRsc = parseServersInternal(rsc)
+            if (fromRsc.isNotEmpty() || fallbackHtml.isBlank()) {
+                return fromRsc
+            }
+            val unescapedHtml = fallbackHtml.replace("\\\"", "\"").replace("\\/", "/")
+            return parseServersInternal(unescapedHtml)
+        }
+
+        private fun parseServersInternal(rawPayload: String): List<VideoServer> {
+            if (rawPayload.isBlank()) return emptyList()
+            val payload = if (rawPayload.contains("""\/""")) rawPayload.replace("""\/""", "/") else rawPayload
+            val servers = mutableListOf<VideoServer>()
+            val seenKeys = mutableSetOf<String>()
+
+            fun addServerEntry(serverIdHint: String, langCodeHint: String, rawLink: String) {
+                val trimmedLink = rawLink.trim()
+                if (trimmedLink.isBlank()) return
+                val shortenerJwt = Regex("""embedshortener\.co/e/([^"'&\s]+)""", RegexOption.IGNORE_CASE)
+                    .find(trimmedLink)?.groupValues?.get(1)
+                val decoded = shortenerJwt?.let { decodeEmbedShortenerJwtStatic(it) }
+                val actualUrl = decoded?.first ?: trimmedLink
+                if (!actualUrl.startsWith("http://", ignoreCase = true) &&
+                    !actualUrl.startsWith("https://", ignoreCase = true)
+                ) {
+                    return
+                }
+                val serverId = decoded?.second?.takeIf { it.isNotBlank() } ?: serverIdHint.ifBlank { "srv" }
+                val langNormalized = langCodeHint.trim().lowercase()
+                if (!seenKeys.add("${langNormalized}_$actualUrl")) return
+
+                val (isSpanish, langLabel) = when (langNormalized) {
+                    "38", "lat", "latino", "es-la", "es_la", "es-mx", "es-419",
+                    "audio latino", "español latino", "espanol latino" -> true to "Latino"
+                    "37", "castellano", "cast", "es-es", "es_es" -> true to "Castellano"
+                    "es", "esp", "espanol", "español", "spanish" -> true to "Español"
+                    "13109", "ko" -> false to "Coreano • Sub"
+                    "13110", "ja" -> false to "Japonés • Sub"
+                    "13111", "zh" -> false to "Mandarín • Sub"
+                    "13112", "th" -> false to "Tailandés • Sub"
+                    "13113", "tl" -> false to "Filipino • Sub"
+                    "13114", "id" -> false to "Indonés • Sub"
+                    "36", "en" -> false to "Inglés • Sub"
+                    "192", "sub", "subtitulado" -> false to "Original • Sub"
+                    else -> false to "Original • Sub"
+                }
+
+                val isPrimeload = actualUrl.contains("primeload.co", ignoreCase = true) || serverId == "4721"
+                val (friendlyName, playerUrl, priority) = when {
+                    isPrimeload -> {
+                        val clean = actualUrl.replace("/embed/", "/player/")
+                        Triple("LixPlay HD", clean, 1)
+                    }
+                    actualUrl.contains("do7go", ignoreCase = true) ||
+                        actualUrl.contains("dood", ignoreCase = true) ||
+                        serverId == "7286" -> {
+                        Triple("DoodStream", actualUrl, 2)
+                    }
+                    actualUrl.contains("bysefujedu", ignoreCase = true) ||
+                        actualUrl.contains("filemoon", ignoreCase = true) ||
+                        serverId == "958695" -> {
+                        Triple("MoonStream", actualUrl, 3)
+                    }
+                    actualUrl.contains("voe", ignoreCase = true) || serverId == "1230" -> {
+                        Triple("Voe HD", actualUrl, 4)
+                    }
+                    actualUrl.contains("streamwish", ignoreCase = true) || serverId == "38585" -> {
+                        Triple("StreamWish", actualUrl, 5)
+                    }
+                    actualUrl.contains("vidhide", ignoreCase = true) || serverId == "576857" -> {
+                        Triple("VidHide", actualUrl, 6)
+                    }
+                    actualUrl.contains("streamtape", ignoreCase = true) || serverId == "8309" -> {
+                        Triple("StreamTape", actualUrl, 7)
+                    }
+                    actualUrl.contains("mixdrop", ignoreCase = true) || serverId == "3889" -> {
+                        Triple("MixDrop", actualUrl, 8)
+                    }
+                    else -> {
+                        val host = URL_HOST_REGEX.find(actualUrl)?.groupValues?.get(1) ?: "Servidor"
+                        Triple(host.substringBefore(".").replaceFirstChar { it.uppercase() }, actualUrl, 9)
+                    }
+                }
+
+                servers.add(
+                    VideoServer(
+                        serverId = serverId,
+                        serverName = friendlyName,
+                        languageLabel = langLabel,
+                        isSpanish = isSpanish,
+                        embedUrl = actualUrl,
+                        directPlayerUrl = playerUrl,
+                        isPrimeload = isPrimeload,
+                        priority = priority
+                    )
+                )
+            }
+
+            // 1) Parse full JSON arrays ("initialLinks":[...], "links_online":[...]) safely even with nested subtitles:[{...}]
+            for (marker in listOf("\"initialLinks\":[", "\"links_online\":[")) {
+                var searchFrom = 0
+                while (true) {
+                    val idx = payload.indexOf(marker, startIndex = searchFrom)
+                    if (idx == -1) break
+                    val arrayStart = idx + marker.length - 1
+                    val arrayText = extractBalancedJsonStatic(payload, arrayStart, '[', ']')
+                    if (arrayText != null) {
+                        runCatching {
+                            val arr = JSONArray(arrayText)
+                            for (i in 0 until arr.length()) {
+                                val obj = arr.optJSONObject(i) ?: continue
+                                val srv = obj.opt("server")?.toString().orEmpty()
+                                val lang = obj.opt("lang")?.toString().orEmpty().ifBlank { "192" }
+                                val link = obj.optString("link")
+                                addServerEntry(srv, lang, link)
+                            }
+                        }
+                        searchFrom = arrayStart + arrayText.length
+                    } else {
+                        searchFrom = idx + marker.length
+                    }
+                }
+            }
+
+            // 2) Fallback regexes if array framing wasn't captured
+            if (servers.isEmpty()) {
+                for (m in SERVER_OBJECT_REGEX.findAll(payload)) {
+                    val obj = m.value
+                    val fullLink = m.groupValues[1]
+                    val srvId = SERVER_FIELD_REGEX.find(obj)?.groupValues?.get(1).orEmpty().ifBlank { "srv" }
+                    val langCode = LANG_FIELD_REGEX.find(obj)?.groupValues?.get(1).orEmpty().ifBlank { "192" }
+                    addServerEntry(srvId, langCode, fullLink)
+                }
+            }
+            if (servers.isEmpty()) {
+                for (m in SERVER_TOKEN_REGEX.findAll(payload)) {
+                    addServerEntry(m.groupValues[1], m.groupValues[2], m.groupValues[3])
+                }
+            }
+            if (servers.isEmpty()) {
+                for (m in SERVER_ALT_REGEX.findAll(payload)) {
+                    addServerEntry("srv", "192", m.groupValues[1])
+                }
+            }
+            return servers.sortedBy { it.priority }
+        }
+
+        internal fun parseLinksOnlineJsonArray(arr: JSONArray?): List<VideoServer> {
+            if (arr == null || arr.length() == 0) return emptyList()
+            return parseServersInternal(JSONObject().put("links_online", arr).toString())
+        }
+
+        internal fun extractBalancedJsonStatic(
+            source: String,
+            startIndex: Int,
+            open: Char,
+            close: Char
+        ): String? {
+            if (startIndex < 0 || startIndex >= source.length || source[startIndex] != open) return null
+            var depth = 0
+            var inString = false
+            var escape = false
+            for (i in startIndex until source.length) {
+                val c = source[i]
+                if (escape) {
+                    escape = false
+                    continue
+                }
+                if (c == '\\' && inString) {
+                    escape = true
+                    continue
+                }
+                if (c == '"') {
+                    inString = !inString
+                    continue
+                }
+                if (!inString) {
+                    if (c == open) depth++
+                    else if (c == close) {
+                        depth--
+                        if (depth == 0) return source.substring(startIndex, i + 1)
+                    }
+                }
+            }
+            return null
+        }
+
+        private fun decodeEmbedShortenerJwtStatic(jwt: String): Pair<String, String>? {
+            return runCatching {
+                val parts = jwt.split(".")
+                if (parts.size < 2) return null
+                val payloadBytes = Base64.decode(parts[1], Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
+                val json = JSONObject(String(payloadBytes, Charsets.UTF_8))
+                val encodedLink = json.optString("link")
+                if (encodedLink.isBlank()) return null
+                val linkBytes = Base64.decode(encodedLink, Base64.DEFAULT)
+                val realUrl = String(linkBytes, Charsets.UTF_8).trim()
+                val serverId = json.optString("server")
+                realUrl to serverId
+            }.getOrNull()
+        }
 
         internal fun buildRankedTopTen(
             mostViewedDoramas: List<DoramaSummary>,
@@ -252,12 +535,12 @@ class DoramasflixClient(
             .build()
         val body = client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
-                throw IllegalStateException("HTTP ${response.code} al conectar con Doramasflix")
+                throw IllegalStateException("No se pudo cargar el contenido (HTTP ${response.code})")
             }
             response.body?.string().orEmpty()
         }
-        if (useCache && body.isNotBlank()) {
-            if (htmlCache.size >= 24) htmlCache.clear()
+        if (useCache && body.isNotBlank() && body.length <= 512_000) {
+            if (htmlCache.size >= 8) htmlCache.clear()
             htmlCache[url] = CachedHtml(body, System.currentTimeMillis())
         }
         body
@@ -378,7 +661,7 @@ class DoramasflixClient(
             if (html.isBlank() || featuredFromSlides.isEmpty() || recentEpisodes.isEmpty()) {
                 val rootHtml = fetchOptionalHtml(BASE_URL, useCache = true)
                 if (html.isBlank() && rootHtml.isBlank() && topPop1.isEmpty()) {
-                    throw IllegalStateException("No se pudo conectar con Doramasflix")
+                    throw IllegalStateException("No se pudo conectar con el servidor de catálogo")
                 }
                 discoverGenresFromHtml(rootHtml)
                 if (featuredFromSlides.isEmpty()) {
@@ -456,7 +739,7 @@ class DoramasflixClient(
                             return@coroutineScope CatalogPage(items = gqlCombined, page = lastPage, hasNextPage = hasNext)
                         }
                         val p1Html = runCatching { fetchHtml("$BASE_URL/peliculas", useCache = useCache) }.getOrNull().orEmpty()
-                        if (p1Html.isBlank()) throw IllegalStateException("No se pudieron cargar las películas de Doramasflix")
+                        if (p1Html.isBlank()) throw IllegalStateException("No se pudieron cargar las películas")
                         val items = parseAnchorCards(p1Html).filter { it.contentType == "pelicula" }.distinctBy { it.slug }
                         CatalogPage(items = items, page = 1, hasNextPage = false)
                     }
@@ -481,7 +764,7 @@ class DoramasflixClient(
                             return@coroutineScope CatalogPage(items = gqlCombined, page = lastPage, hasNextPage = hasNext)
                         }
                         val p1Html = runCatching { fetchHtml("$BASE_URL/doramas", useCache = useCache) }.getOrNull().orEmpty()
-                        if (p1Html.isBlank()) throw IllegalStateException("No se pudieron cargar los doramas de Doramasflix")
+                        if (p1Html.isBlank()) throw IllegalStateException("No se pudieron cargar los doramas")
                         discoverGenresFromHtml(p1Html)
                         val items = parseAnchorCards(p1Html).filter { it.contentType == "dorama" }.distinctBy { it.slug }
                         CatalogPage(items = items, page = 1, hasNextPage = false)
@@ -531,7 +814,7 @@ class DoramasflixClient(
                     val d1Html = runCatching { fetchHtml("$BASE_URL/doramas", useCache = useCache) }.getOrNull().orEmpty()
                     val m1Html = runCatching { fetchHtml("$BASE_URL/peliculas", useCache = useCache) }.getOrNull().orEmpty()
                     if (d1Html.isBlank() && m1Html.isBlank()) {
-                        throw IllegalStateException("No se pudo cargar el catálogo de Doramasflix")
+                        throw IllegalStateException("No se pudo cargar el catálogo")
                     }
                     discoverGenresFromHtml(d1Html)
                     val fallbackCombined = interleaveLists(
@@ -554,7 +837,7 @@ class DoramasflixClient(
             }
         }
         if (result.items.isNotEmpty()) {
-            if (catalogCache.size >= 32) catalogCache.clear()
+            if (catalogCache.size >= 16) catalogCache.clear()
             catalogCache[cacheKey] = CachedEntry(result, System.currentTimeMillis())
         }
         result
@@ -876,7 +1159,18 @@ class DoramasflixClient(
             val status = extractStatus(html)
             val year = extractYear(html, rsc)
             val seasons = extractSeasons(rsc)
-            val episodes = extractEpisodesFromDetail(rsc, html, posterUrl, slug, title, contentType)
+            var episodes = extractEpisodesFromDetail(rsc, html, posterUrl, slug, title, contentType)
+            if (contentType == "dorama" && episodes.isEmpty()) {
+                val gqlEpisodes = fetchSeasonEpisodesViaGraphQl(
+                    doramaSlug = slug,
+                    doramaTitle = title,
+                    fallbackStill = posterUrl,
+                    seasonNumber = seasons.firstOrNull()?.seasonNumber ?: 1
+                )
+                if (gqlEpisodes.isNotEmpty()) {
+                    episodes = gqlEpisodes
+                }
+            }
 
             DoramaDetail(
                 slug = slug,
@@ -893,7 +1187,7 @@ class DoramasflixClient(
                 seasons = seasons.ifEmpty { listOf(SeasonInfo(1, episodes.size.coerceAtLeast(1))) },
                 episodes = episodes
             ).also { detail ->
-                if (detailCache.size >= 24) detailCache.clear()
+                if (detailCache.size >= 16) detailCache.clear()
                 detailCache[cacheKey] = CachedEntry(detail, System.currentTimeMillis())
             }
         }
@@ -906,10 +1200,14 @@ class DoramasflixClient(
     ): List<EpisodeItem> = withContext(Dispatchers.Default) {
         val probeSlug = "$doramaSlug-${seasonNumber}x1"
         val html = runCatching { fetchHtml("$BASE_URL/capitulos/$probeSlug") }.getOrNull().orEmpty()
-        if (html.isBlank()) return@withContext emptyList()
-        val parsed = parseSiblingEpisodesFromHtml(html, doramaSlug, doramaTitle, fallbackStill)
-            .filter { it.seasonNumber == seasonNumber }
-        parsed.sortedBy { it.episodeNumber }
+        if (html.isNotBlank()) {
+            val parsed = parseSiblingEpisodesFromHtml(html, doramaSlug, doramaTitle, fallbackStill)
+                .filter { it.seasonNumber == seasonNumber }
+            if (parsed.isNotEmpty()) {
+                return@withContext parsed.sortedBy { it.episodeNumber }
+            }
+        }
+        fetchSeasonEpisodesViaGraphQl(doramaSlug, doramaTitle, fallbackStill, seasonNumber)
     }
 
     suspend fun fetchEpisodePlayback(
@@ -919,20 +1217,31 @@ class DoramasflixClient(
         fallbackStill: String
     ): EpisodePlaybackData = withContext(Dispatchers.Default) {
         val normalizedPath = if (episodeSlug.startsWith("/")) episodeSlug else "/capitulos/$episodeSlug"
-        val html = fetchHtml("$BASE_URL$normalizedPath")
-        val rsc = extractRscPayload(html)
+        val html = runCatching { fetchHtml("$BASE_URL$normalizedPath") }.getOrDefault("")
+        val rsc = if (html.isNotBlank()) extractRscPayload(html) else ""
 
-        val servers = parseServersFromPayload(rsc)
+        var servers = if (html.isNotBlank()) parseServersFromPayload(rsc, html) else emptyList()
         val cleanDoramaSlug = doramaSlug.ifBlank {
             episodeSlug.replace(Regex("""-\d+x\d+$"""), "")
         }
 
-        val siblingsFromHtml = parseSiblingEpisodesFromHtml(
-            html = html,
-            doramaSlug = cleanDoramaSlug,
-            doramaTitle = doramaTitle,
-            fallbackStill = fallbackStill
-        )
+        if (servers.isEmpty()) {
+            servers = fetchEpisodeLinksViaGraphQl(episodeSlug)
+        }
+        if (servers.isEmpty() && cleanDoramaSlug.isNotBlank()) {
+            servers = fetchMovieLinksViaGraphQl(cleanDoramaSlug)
+        }
+
+        val siblingsFromHtml = if (html.isNotBlank()) {
+            parseSiblingEpisodesFromHtml(
+                html = html,
+                doramaSlug = cleanDoramaSlug,
+                doramaTitle = doramaTitle,
+                fallbackStill = fallbackStill
+            )
+        } else {
+            emptyList()
+        }
 
         val currentParsed = Regex("""-(\d+)x(\d+)$""").find(episodeSlug)
         val curSeason = currentParsed?.groupValues?.get(1)?.toIntOrNull() ?: 1
@@ -969,6 +1278,111 @@ class DoramasflixClient(
             nextEpisode = nextEp
         )
     }
+
+    private suspend fun fetchEpisodeLinksViaGraphQl(episodeSlug: String): List<VideoServer> =
+        withTimeoutOrNull(SECONDARY_PAGE_TIMEOUT_MS) {
+            runCatching {
+                val detailData = executeGraphQl(
+                    GQL_DETAIL_EPISODE_SLUG,
+                    JSONObject().put("slug", episodeSlug)
+                )
+                val episodeId = detailData?.optJSONObject("detailEpisode")
+                    ?.optString("_id")
+                    ?.trim()
+                    .orEmpty()
+                if (episodeId.isBlank()) return@runCatching emptyList()
+
+                val linksData = executeGraphQl(
+                    GQL_EPISODE_LINKS,
+                    JSONObject().put("episode_id", episodeId)
+                )
+                val linksArr = linksData?.optJSONObject("getEpisodeLinks")
+                    ?.optJSONArray("links_online")
+                parseLinksOnlineJsonArray(linksArr)
+            }.getOrDefault(emptyList())
+        }.orEmpty()
+
+    private suspend fun fetchMovieLinksViaGraphQl(movieSlug: String): List<VideoServer> =
+        withTimeoutOrNull(SECONDARY_PAGE_TIMEOUT_MS) {
+            runCatching {
+                val detailData = executeGraphQl(
+                    GQL_DETAIL_MOVIE_SLUG,
+                    JSONObject().put("slug", movieSlug)
+                )
+                val movieObj = detailData?.optJSONObject("detailMovie") ?: return@runCatching emptyList()
+                val inlineServers = parseLinksOnlineJsonArray(movieObj.optJSONArray("links_online"))
+                val movieId = movieObj.optString("_id").trim()
+                if (movieId.isBlank()) return@runCatching inlineServers
+
+                val linksData = executeGraphQl(
+                    GQL_MOVIE_LINKS,
+                    JSONObject().put("movie_id", movieId)
+                )
+                val fetchedServers = parseLinksOnlineJsonArray(
+                    linksData?.optJSONObject("getMovieLinks")?.optJSONArray("links_online")
+                )
+                (inlineServers + fetchedServers)
+                    .distinctBy { "${it.isSpanish}_${it.directPlayerUrl}" }
+                    .sortedBy { it.priority }
+            }.getOrDefault(emptyList())
+        }.orEmpty()
+
+    private suspend fun fetchSeasonEpisodesViaGraphQl(
+        doramaSlug: String,
+        doramaTitle: String,
+        fallbackStill: String,
+        seasonNumber: Int
+    ): List<EpisodeItem> = withTimeoutOrNull(SECONDARY_PAGE_TIMEOUT_MS) {
+        runCatching {
+            val detailData = executeGraphQl(
+                GQL_DETAIL_DORAMA_SLUG,
+                JSONObject().put("slug", doramaSlug)
+            )
+            val serieId = detailData?.optJSONObject("detailDorama")
+                ?.optString("_id")
+                ?.trim()
+                .orEmpty()
+            if (serieId.isBlank()) return@runCatching emptyList()
+
+            val pagData = executeGraphQl(
+                GQL_PAGINATION_EPISODE,
+                JSONObject()
+                    .put("page", 1)
+                    .put("limit", 100)
+                    .put("serie_id", serieId)
+                    .put("season_number", seasonNumber)
+            )
+            val items = pagData?.optJSONObject("paginationEpisode")
+                ?.optJSONArray("items") ?: return@runCatching emptyList()
+
+            buildList(items.length()) {
+                for (i in 0 until items.length()) {
+                    val obj = items.optJSONObject(i) ?: continue
+                    val epSlug = obj.optString("slug").trim()
+                    if (epSlug.isBlank()) continue
+                    val epNum = obj.optInt("episode_number", i + 1)
+                    val sNum = obj.optInt("season_number", seasonNumber)
+                    val rawTitle = obj.optString("name_es")
+                        .ifBlank { obj.optString("name") }
+                        .ifBlank { "$doramaTitle ${sNum}x$epNum" }
+                    val stillPath = obj.optString("still_path").trim()
+                    val stillUrl = if (stillPath.isNotBlank()) toTmdbUrl(stillPath, "w342") else fallbackStill
+                    add(
+                        EpisodeItem(
+                            id = obj.optString("_id", epSlug),
+                            slug = epSlug,
+                            title = decodeHtmlEntities(rawTitle),
+                            seasonNumber = sNum,
+                            episodeNumber = epNum,
+                            stillUrl = stillUrl,
+                            dateString = obj.optString("date_string"),
+                            href = "/capitulos/$epSlug"
+                        )
+                    )
+                }
+            }.distinctBy { it.slug }.sortedBy { it.episodeNumber }
+        }.getOrDefault(emptyList())
+    }.orEmpty()
 
     private fun parseSiblingEpisodesFromHtml(
         html: String,
@@ -1342,108 +1756,8 @@ class DoramasflixClient(
         }
     }
 
-    private fun parseServersFromPayload(rsc: String): List<VideoServer> {
-        val servers = mutableListOf<VideoServer>()
-        val seenKeys = mutableSetOf<String>()
-
-        fun addFromJwt(serverIdHint: String, langCodeHint: String, fullEmbedShortener: String, jwt: String) {
-            val decoded = decodeEmbedShortenerJwt(jwt) ?: return
-            val actualUrl = decoded.first
-            val serverId = decoded.second.ifBlank { serverIdHint }
-            val langNormalized = langCodeHint.trim().lowercase()
-            if (!seenKeys.add("${langNormalized}_$actualUrl")) return
-
-            val (isSpanish, langLabel) = when (langNormalized) {
-                "38", "lat", "latino" -> true to "Latino"
-                "37", "castellano" -> true to "Castellano"
-                "es", "espanol", "español" -> true to "Español"
-                "13109", "ko" -> false to "Coreano • Sub"
-                "13110", "ja" -> false to "Japonés • Sub"
-                "13111", "zh" -> false to "Mandarín • Sub"
-                "13112", "th" -> false to "Tailandés • Sub"
-                "13113", "tl" -> false to "Filipino • Sub"
-                "13114", "id" -> false to "Indonés • Sub"
-                "36", "en" -> false to "Inglés • Sub"
-                "192", "sub", "subtitulado" -> false to "Original • Sub"
-                else -> false to "Original • Sub"
-            }
-
-            val isPrimeload = actualUrl.contains("primeload.co", ignoreCase = true) || serverId == "4721"
-            val (friendlyName, playerUrl, priority) = when {
-                isPrimeload -> {
-                    val clean = actualUrl.replace("/embed/", "/player/")
-                    Triple("LixPlay HD", clean, 1)
-                }
-                actualUrl.contains("do7go", ignoreCase = true) ||
-                    actualUrl.contains("dood", ignoreCase = true) ||
-                    serverId == "7286" -> {
-                    Triple("DoodStream", actualUrl, 2)
-                }
-                actualUrl.contains("bysefujedu", ignoreCase = true) ||
-                    actualUrl.contains("filemoon", ignoreCase = true) ||
-                    serverId == "958695" -> {
-                    Triple("MoonStream", actualUrl, 3)
-                }
-                actualUrl.contains("voe", ignoreCase = true) || serverId == "1230" -> {
-                    Triple("Voe HD", actualUrl, 4)
-                }
-                actualUrl.contains("streamwish", ignoreCase = true) || serverId == "38585" -> {
-                    Triple("StreamWish", actualUrl, 5)
-                }
-                actualUrl.contains("vidhide", ignoreCase = true) || serverId == "576857" -> {
-                    Triple("VidHide", actualUrl, 6)
-                }
-                actualUrl.contains("streamtape", ignoreCase = true) || serverId == "8309" -> {
-                    Triple("StreamTape", actualUrl, 7)
-                }
-                actualUrl.contains("mixdrop", ignoreCase = true) || serverId == "3889" -> {
-                    Triple("MixDrop", actualUrl, 8)
-                }
-                else -> {
-                    val host = URL_HOST_REGEX.find(actualUrl)?.groupValues?.get(1) ?: "Servidor"
-                    Triple(host.substringBefore(".").replaceFirstChar { it.uppercase() }, actualUrl, 9)
-                }
-            }
-
-            servers.add(
-                VideoServer(
-                    serverId = serverId,
-                    serverName = friendlyName,
-                    languageLabel = langLabel,
-                    isSpanish = isSpanish,
-                    embedUrl = actualUrl.ifBlank { fullEmbedShortener },
-                    directPlayerUrl = playerUrl,
-                    isPrimeload = isPrimeload,
-                    priority = priority
-                )
-            )
-        }
-
-        for (m in SERVER_TOKEN_REGEX.findAll(rsc)) {
-            addFromJwt(m.groupValues[1], m.groupValues[2], m.groupValues[3], m.groupValues[4])
-        }
-        if (servers.isEmpty()) {
-            for (m in SERVER_ALT_REGEX.findAll(rsc)) {
-                addFromJwt("srv", "192", m.groupValues[1], m.groupValues[2])
-            }
-        }
-        return servers.sortedBy { it.priority }
-    }
-
-    private fun decodeEmbedShortenerJwt(jwt: String): Pair<String, String>? {
-        return runCatching {
-            val parts = jwt.split(".")
-            if (parts.size < 2) return null
-            val payloadBytes = Base64.decode(parts[1], Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
-            val json = JSONObject(String(payloadBytes, Charsets.UTF_8))
-            val encodedLink = json.optString("link")
-            if (encodedLink.isBlank()) return null
-            val linkBytes = Base64.decode(encodedLink, Base64.DEFAULT)
-            val realUrl = String(linkBytes, Charsets.UTF_8).trim()
-            val serverId = json.optString("server")
-            realUrl to serverId
-        }.getOrNull()
-    }
+    private fun parseServersFromPayload(rsc: String, html: String): List<VideoServer> =
+        Companion.parseServersFromPayload(rsc, html)
 
     private fun unwrapNextImageUrl(raw: String): String {
         if (raw.isBlank()) return ""
@@ -1464,35 +1778,8 @@ class DoramasflixClient(
         return "https://image.tmdb.org/t/p/$width$clean"
     }
 
-    private fun extractBalancedJson(source: String, startIndex: Int, open: Char, close: Char): String? {
-        if (startIndex < 0 || startIndex >= source.length || source[startIndex] != open) return null
-        var depth = 0
-        var inString = false
-        var escape = false
-        for (i in startIndex until source.length) {
-            val c = source[i]
-            if (escape) {
-                escape = false
-                continue
-            }
-            if (c == '\\' && inString) {
-                escape = true
-                continue
-            }
-            if (c == '"') {
-                inString = !inString
-                continue
-            }
-            if (!inString) {
-                if (c == open) depth++
-                else if (c == close) {
-                    depth--
-                    if (depth == 0) return source.substring(startIndex, i + 1)
-                }
-            }
-        }
-        return null
-    }
+    private fun extractBalancedJson(source: String, startIndex: Int, open: Char, close: Char): String? =
+        extractBalancedJsonStatic(source, startIndex, open, close)
 
     private fun decodeHtmlEntities(text: String): String {
         return text

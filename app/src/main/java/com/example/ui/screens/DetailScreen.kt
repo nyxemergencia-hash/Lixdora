@@ -163,7 +163,11 @@ fun DetailScreen(
 
             is UiState.Success -> {
                 val detail = detailState.data
-                val displayedEpisodes = if (seasonEpisodes.isNotEmpty()) seasonEpisodes else detail.episodes
+                val displayedEpisodes = if (detail.seasons.size <= 1 && seasonEpisodes.isEmpty()) {
+                    detail.episodes
+                } else {
+                    seasonEpisodes
+                }
                 val firstEpisode = displayedEpisodes.firstOrNull()
 
                 LazyColumn(

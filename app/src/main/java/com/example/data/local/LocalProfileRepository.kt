@@ -487,7 +487,10 @@ class LocalProfileRepository private constructor(
     }
 
     suspend fun setPreferredAudio(audio: String) = withContext(Dispatchers.IO) {
-        val active = dao.getActiveProfile() ?: return@withContext
+        val active = dao.getActiveProfile() ?: run {
+            ensureRestoredAndMigrated()
+            dao.getActiveProfile()
+        } ?: return@withContext
         val cleanAudio = if (audio == "lat") "lat" else "sub"
         val now = System.currentTimeMillis()
         database.withTransaction {

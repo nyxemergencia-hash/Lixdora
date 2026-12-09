@@ -4,11 +4,15 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.graphics.Color as AndroidColor
+import android.net.Uri
 import android.os.Build
 import android.os.Message
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
+import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -18,6 +22,10 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import androidx.webkit.WebViewRenderProcess
+import androidx.webkit.WebViewRenderProcessClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -133,34 +141,136 @@ private val AD_BLOCK_HOST_FRAGMENTS = listOf(
     "popcash.net",
     "popunder",
     "adsterra",
+    "profitablecpmrate",
+    "highperformanceformat",
+    "effectiveratecpm",
+    "topcreativeformat",
+    "effectivegatecpm",
     "propellerads",
+    "propeller",
     "exoclick",
+    "exosrv",
     "juicyads",
     "trafficjunky",
     "trafficstars",
     "ero-advertising",
     "mc.yandex",
+    "an.yandex",
+    "yandexadexchange",
     "acscdn.com",
     "onclickalgo",
     "onclickperformance",
+    "onclkds",
+    "oclasrv",
     "realsrv.com",
+    "magsrv.com",
     "highcpmgate",
     "tsyndicate.com",
     "hilltopads",
     "monetag",
     "richads",
+    "richpush",
     "clickadu",
+    "clickaine",
     "ad-maven",
     "admaven",
     "adtng",
     "pushame",
     "pushance",
+    "pushground",
+    "notix",
+    "rollerads",
+    "galaksion",
+    "evadav",
+    "kadam",
     "pemsrv",
     "alwingulio",
+    "dolohen",
+    "shoukigaigo",
+    "glimtoro",
     "betterbanner",
     "bidgear",
+    "wpadmngr",
+    "madurird",
+    "bvtpk",
+    "auroracdn",
+    "adskeeper",
+    "mgid",
+    "taboola",
+    "outbrain",
+    "revcontent",
+    "dtscout",
+    "detroitchicago",
+    "criteo",
+    "pubmatic",
+    "rubiconproject",
+    "openx",
+    "adnxs",
+    "casalemedia",
+    "amazon-adsystem",
+    "moatads",
+    "scorecardresearch",
+    "histats",
+    "amung.us",
+    "clarity.ms",
+    "hotjar",
+    "coinzilla",
+    "a-ads",
+    "bitmedia",
+    "adsrvr",
+    "adform",
+    "adroll",
+    "smartadserver",
+    "teads",
+    "sharethrough",
+    "triplelift",
+    "spotx",
+    "springserve",
+    "bidswitch",
+    "indexww",
+    "tapad",
+    "adblade",
+    "zergnet",
+    "revrtb",
+    "rtbhouse",
+    "adtrue",
+    "doodad",
+    "glizauvo",
+    "thaudray",
+    "choupse",
+    "upskittyan",
+    "mondiad",
+    "trafficnomads",
+    "pubfuture",
+    "adspyglass",
+    "pushengage",
+    "izooto",
+    "onesignal",
+    "gravitec",
+    "sendpulse",
+    "webpushs",
+    "pushwoosh",
+    "aimtell",
+    "wonderpush",
+    "cleverpush",
+    "pushcrew",
+    "foxpush",
+    "pushnami",
+    "lospollos",
+    "los-pollos",
+    "crakrevenue",
+    "chaturbate",
+    "stripchat",
+    "bongacams",
+    "livejasmin",
+    "cam4",
     "1xbet",
-    "bet365"
+    "bet365",
+    "melbet",
+    "mostbet",
+    "pinup",
+    "pin-up",
+    "vulkan"
 )
 
 private val KNOWN_PLAYER_HOST_FRAGMENTS = listOf(
@@ -176,8 +286,449 @@ private val KNOWN_PLAYER_HOST_FRAGMENTS = listOf(
     "voe",
     "streamwish",
     "vidhide",
+    "streamtape",
+    "mixdrop",
+    "upstream",
+    "uqload",
+    "lulustream",
+    "luluvdo",
+    "vidguard",
+    "myvidplay",
+    "hglink",
     "doramasflix"
 )
+
+private val SAFE_MEDIA_EXTENSIONS = listOf(
+    ".m3u8", ".mp4", ".ts", ".m4s", ".webm", ".vtt", ".srt", ".aac", ".mp3", ".key", ".woff", ".woff2", ".ttf"
+)
+
+private val AD_URL_PATH_FRAGMENTS = listOf(
+    "/popunder",
+    "/pop.js",
+    "/pu.js",
+    "pop-up.js",
+    "popup.js",
+    "pop.min.js",
+    "/vast.xml",
+    "/vast/",
+    "vpaid",
+    "pagead/",
+    "adserver",
+    "prebid",
+    "/ads/",
+    "/adv/",
+    "floating-ad",
+    "sticky-ad",
+    "click.php",
+    "out.php",
+    "go.php",
+    "redirect.php",
+    "/aclib",
+    "/pfe/current/",
+    "ntfc.php",
+    "apu.php",
+    "tag.min.js",
+    "inpage",
+    "in-page",
+    "/vignette",
+    "/interstitial",
+    "/ipp.js",
+    "/push.js"
+)
+
+private val PLAYER_SUBFRAME_PATHS = listOf(
+    "/e/", "/embed", "/player", "/v/", "/f/", "/watch"
+)
+
+private val AD_SHIELD_JS = """
+(function() {
+  if (window.__lixAdShieldInstalled) return;
+  window.__lixAdShieldInstalled = true;
+
+  var dummyWin = {
+    closed: true,
+    focus: function() {},
+    blur: function() {},
+    close: function() {},
+    location: {}
+  };
+  try {
+    Object.defineProperty(window, 'open', {
+      value: function() { return dummyWin; },
+      writable: false,
+      configurable: true
+    });
+  } catch (e) {
+    try { window.open = function() { return dummyWin; }; } catch (e2) {}
+  }
+  try { window.alert = function() {}; } catch (e) {}
+  try { window.confirm = function() { return false; }; } catch (e) {}
+  try { window.prompt = function() { return null; }; } catch (e) {}
+  try { window.showModalDialog = function() { return null; }; } catch (e) {}
+  try {
+    if (window.Notification) {
+      window.Notification.requestPermission = function() { return Promise.resolve('denied'); };
+    }
+  } catch (e) {}
+  try {
+    if (navigator && navigator.serviceWorker) {
+      navigator.serviceWorker.register = function() { return Promise.reject(new Error('blocked')); };
+    }
+  } catch (e) {}
+
+  function injectStyle(doc) {
+    if (!doc || doc.getElementById('lix-ad-shield-css')) return;
+    var target = doc.head || doc.documentElement;
+    if (!target) return;
+    var st = doc.createElement('style');
+    st.id = 'lix-ad-shield-css';
+    st.textContent = [
+      '#sf-overlay, .sf-overlay, #dontfoid, [id*="dontfoid"],',
+      'ins.adsbygoogle, ins[class*="ad"], ins[id*="ad"],',
+      '[id*="ad-overlay"], [class*="ad-overlay"], [id*="ad_overlay"], [class*="ad_overlay"],',
+      '[class*="floating-ad"], [class*="sticky-ad"], [class*="ad-banner"],',
+      '[class*="popup-ad"], [id*="popup-ad"], [class*="pop-ad"],',
+      '[class*="inpage"], [id*="inpage"], [class*="ipp-"], [id*="ipp-"],',
+      '[id*="mgid"], [class*="mgid"], [id*="adskeeper"], [class*="adskeeper"],',
+      'a[target="_blank"][style*="fixed"], a[target="_blank"][style*="absolute"],',
+      'iframe[src*="doubleclick"], iframe[src*="adsterra"], iframe[src*="exoclick"],',
+      'iframe[src*="popads"], iframe[src*="juicyads"], iframe[src*="tsyndicate"],',
+      'iframe[src*="monetag"], iframe[src*="hilltopads"], iframe[src*="clickadu"] {',
+      '  display: none !important;',
+      '  visibility: hidden !important;',
+      '  pointer-events: none !important;',
+      '  opacity: 0 !important;',
+      '  width: 0 !important;',
+      '  height: 0 !important;',
+      '}'
+    ].join('\n');
+    target.appendChild(st);
+  }
+
+  function hasExplicitAdMarker(sig) {
+    return (
+      sig.indexOf('ad-') !== -1 ||
+      sig.indexOf('-ad') !== -1 ||
+      sig.indexOf('ads') !== -1 ||
+      sig.indexOf('popup') !== -1 ||
+      sig.indexOf('banner') !== -1 ||
+      sig.indexOf('inpage') !== -1 ||
+      sig.indexOf('ipp') !== -1 ||
+      sig.indexOf('notif') !== -1 ||
+      sig.indexOf('dontfoid') !== -1
+    );
+  }
+
+  function isPlayerUiElement(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.id === 'lix-frame' || el.tagName === 'VIDEO' || el.tagName === 'SOURCE') return true;
+    try {
+      if (el.querySelector && el.querySelector('video, source, #lix-frame')) return true;
+    } catch (e) {}
+    var cur = el;
+    for (var depth = 0; cur && depth < 8; depth++) {
+      var sig = ((cur.className && typeof cur.className === 'string' ? cur.className : '') + ' ' + (cur.id || '')).toLowerCase();
+      if (hasExplicitAdMarker(sig)) return false;
+      if (
+        sig.indexOf('vjs-') !== -1 ||
+        sig.indexOf('video-js') !== -1 ||
+        sig.indexOf('jw-') !== -1 ||
+        sig.indexOf('jwplayer') !== -1 ||
+        sig.indexOf('plyr') !== -1 ||
+        sig.indexOf('art-') !== -1 ||
+        sig.indexOf('dplayer') !== -1 ||
+        sig.indexOf('clappr') !== -1 ||
+        sig.indexOf('shaka-') !== -1 ||
+        sig.indexOf('fluid_') !== -1 ||
+        sig.indexOf('subtitle') !== -1 ||
+        sig.indexOf('caption') !== -1 ||
+        sig.indexOf('quality') !== -1 ||
+        sig.indexOf('control') !== -1 ||
+        sig.indexOf('lix-frame') !== -1
+      ) {
+        return true;
+      }
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
+  function isAdHref(href) {
+    if (!href) return false;
+    var lower = href.toLowerCase();
+    return (
+      lower.indexOf('doubleclick') !== -1 ||
+      lower.indexOf('adsterra') !== -1 ||
+      lower.indexOf('popads') !== -1 ||
+      lower.indexOf('popcash') !== -1 ||
+      lower.indexOf('exoclick') !== -1 ||
+      lower.indexOf('juicyads') !== -1 ||
+      lower.indexOf('tsyndicate') !== -1 ||
+      lower.indexOf('monetag') !== -1 ||
+      lower.indexOf('propeller') !== -1 ||
+      lower.indexOf('hilltopads') !== -1 ||
+      lower.indexOf('clickadu') !== -1 ||
+      lower.indexOf('adskeeper') !== -1 ||
+      lower.indexOf('mgid') !== -1 ||
+      lower.indexOf('1xbet') !== -1 ||
+      lower.indexOf('bet365') !== -1 ||
+      lower.indexOf('profitablecpmrate') !== -1 ||
+      lower.indexOf('highperformanceformat') !== -1 ||
+      lower.indexOf('out.php') !== -1 ||
+      lower.indexOf('click.php') !== -1 ||
+      lower.indexOf('redirect') !== -1
+    );
+  }
+
+  function hasPushCardText(root) {
+    if (!root) return false;
+    var raw = '';
+    try { raw = (root.textContent || '').trim().toLowerCase(); } catch (e) {}
+    if (!raw || raw.length > 600) return false;
+    return (
+      raw.indexOf('video is ready') !== -1 ||
+      raw.indexOf('tap here to play') !== -1 ||
+      raw.indexOf('click here to play') !== -1 ||
+      raw.indexOf('watch now') !== -1 ||
+      raw.indexOf('tap to continue') !== -1 ||
+      raw.indexOf('allow notifications') !== -1 ||
+      raw.indexOf('click allow') !== -1 ||
+      raw.indexOf('install now') !== -1 ||
+      raw.indexOf('download now') !== -1 ||
+      raw === 'open' ||
+      raw.indexOf('open×') !== -1 ||
+      raw.indexOf('×open') !== -1
+    );
+  }
+
+  function inspectCandidateElement(el, vw, vh) {
+    if (!el || el.nodeType !== 1 || !el.isConnected || isPlayerUiElement(el)) return;
+
+    if (el.shadowRoot && hasPushCardText(el.shadowRoot)) {
+      el.remove();
+      return;
+    }
+
+    if (hasPushCardText(el)) {
+      el.remove();
+      return;
+    }
+
+    if (el.tagName === 'IFRAME') {
+      var fsrc = (el.getAttribute('src') || '').trim();
+      if (fsrc === '' || fsrc === 'about:blank' || isAdHref(fsrc)) {
+        el.remove();
+        return;
+      }
+    }
+
+    var st;
+    try { st = window.getComputedStyle(el); } catch (e) { return; }
+    var pos = st.position;
+    if (pos !== 'fixed' && pos !== 'sticky' && pos !== 'absolute') return;
+
+    var z = parseInt(st.zIndex, 10);
+    if (isNaN(z)) z = 0;
+    var rect = el.getBoundingClientRect();
+    if (rect.width < 12 || rect.height < 12) return;
+
+    // 1) Non-player floating shadow host appended over player
+    if (el.shadowRoot && (pos === 'fixed' || z >= 100)) {
+      el.remove();
+      return;
+    }
+
+    // 2) Transparent click-hijack overlay covering player area
+    var txtLen = (el.textContent || '').trim().length;
+    var isTransparent = st.opacity === '0' || (
+      (st.backgroundColor === 'rgba(0, 0, 0, 0)' || st.backgroundColor === 'transparent') &&
+      txtLen === 0
+    );
+    if (isTransparent && z >= 10 && rect.width >= vw * 0.45 && rect.height >= vh * 0.45) {
+      el.remove();
+      return;
+    }
+
+    // 3) Small floating popup / In-Page Push cards (with button, link, close icon, img or iframe)
+    var hasAdTag = !!(el.querySelector && el.querySelector('ins, a[target="_blank"], iframe[src=""], iframe:not([src])'));
+    var isSmallFloating = (pos === 'fixed' || pos === 'sticky' || z >= 200) &&
+      rect.width <= vw * 0.96 &&
+      rect.height <= vh * 0.85 &&
+      (z >= 50 || hasAdTag || (el.tagName === 'A' && el.getAttribute('target') === '_blank'));
+    if (isSmallFloating) {
+      var linksOut = el.tagName === 'A' && el.getAttribute('target') === '_blank';
+      var hasAdLink = false;
+      if (!linksOut && el.querySelectorAll) {
+        var anchors = el.querySelectorAll('a[href]');
+        for (var ai = 0; ai < anchors.length; ai++) {
+          var href = anchors[ai].getAttribute('href') || '';
+          if (anchors[ai].getAttribute('target') === '_blank' || isAdHref(href)) {
+            hasAdLink = true;
+            break;
+          }
+        }
+      }
+      var hasInteractivePopupUi = !!(el.querySelector && el.querySelector('button, [role="button"], img, iframe, svg'));
+      if (linksOut || hasAdLink || hasAdTag || (z >= 200 && hasInteractivePopupUi)) {
+        el.remove();
+      }
+    }
+  }
+
+  function purgeBatch(nodes) {
+    try { injectStyle(document); } catch (e) {}
+    try {
+      var vids = document.querySelectorAll('video');
+      for (var vi = 0; vi < vids.length; vi++) {
+        vids[vi].playsInline = true;
+        vids[vi].setAttribute('playsinline', '');
+      }
+    } catch (e) {}
+
+    try {
+      var directBad = document.querySelectorAll(
+        '#sf-overlay, .sf-overlay, #dontfoid, [id*="dontfoid"], ins, [class*="ad-banner"], [id*="ad-overlay"], [class*="ad-overlay"], [class*="floating-ad"], [class*="sticky-ad"], [class*="popup-ad"], [id*="popup-ad"], a[target="_blank"][style*="fixed"], a[target="_blank"][style*="absolute"]'
+      );
+      for (var i = 0; i < directBad.length; i++) {
+        if (!isPlayerUiElement(directBad[i])) directBad[i].remove();
+      }
+    } catch (e) {}
+
+    var vw = window.innerWidth || 360;
+    var vh = window.innerHeight || 220;
+    var body = document.body;
+    if (body && body.children) {
+      for (var bi = 0; bi < body.children.length; bi++) {
+        inspectCandidateElement(body.children[bi], vw, vh);
+      }
+    }
+    var docEl = document.documentElement;
+    if (docEl && docEl.children) {
+      for (var di = 0; di < docEl.children.length; di++) {
+        var child = docEl.children[di];
+        if (child !== body && child.tagName !== 'HEAD') {
+          inspectCandidateElement(child, vw, vh);
+        }
+      }
+    }
+    if (nodes) {
+      for (var ni = 0; ni < nodes.length; ni++) {
+        inspectCandidateElement(nodes[ni], vw, vh);
+      }
+    }
+  }
+
+  // Force closed Shadow DOMs open and inspect immediately so In-Page Push cards cannot hide inside Shadow DOM
+  try {
+    var origAttachShadow = Element.prototype.attachShadow;
+    if (origAttachShadow) {
+      Element.prototype.attachShadow = function(init) {
+        var nextInit = { mode: 'open' };
+        if (init && init.delegatesFocus) nextInit.delegatesFocus = true;
+        var sr = origAttachShadow.call(this, nextInit);
+        var host = this;
+        try {
+          if (!isPlayerUiElement(host)) {
+            var checkSr = function() {
+              if (!host.isConnected) return;
+              var vw = window.innerWidth || 360;
+              var vh = window.innerHeight || 220;
+              if (hasPushCardText(sr)) {
+                host.remove();
+              } else {
+                inspectCandidateElement(host, vw, vh);
+              }
+            };
+            setTimeout(checkSr, 40);
+            var smo = new MutationObserver(checkSr);
+            smo.observe(sr, { childList: true, subtree: true });
+          }
+        } catch (e) {}
+        return sr;
+      };
+    }
+  } catch (e) {}
+
+  document.addEventListener('click', function(e) {
+    try {
+      var target = e.target;
+      var anchor = target && target.closest ? target.closest('a') : null;
+      if (anchor && !isPlayerUiElement(anchor)) {
+        var tgt = (anchor.getAttribute('target') || '').toLowerCase();
+        var href = anchor.getAttribute('href') || '';
+        var isExternal = false;
+        if (href.indexOf('http') === 0) {
+          try {
+            var u = new URL(href);
+            if (u.host && u.host !== window.location.host) isExternal = true;
+          } catch (err) {}
+        }
+        if (tgt === '_blank' || isAdHref(href) || isExternal) {
+          e.preventDefault();
+          e.stopPropagation();
+          var card = anchor.closest('[style*="fixed"], [style*="absolute"], div');
+          if (card && card !== document.body && !isPlayerUiElement(card)) {
+            var cst = window.getComputedStyle(card);
+            if (cst.position === 'fixed' || cst.position === 'absolute') {
+              card.remove();
+            }
+          }
+        }
+      }
+    } catch (err) {}
+  }, true);
+
+  var pendingNodes = [];
+  var throttleTimer = null;
+  function schedulePurge(extraNodes) {
+    if (extraNodes) {
+      for (var i = 0; i < extraNodes.length; i++) {
+        if (extraNodes[i] && extraNodes[i].nodeType === 1 && pendingNodes.length < 40) {
+          pendingNodes.push(extraNodes[i]);
+        }
+      }
+    }
+    if (throttleTimer) return;
+    throttleTimer = setTimeout(function() {
+      throttleTimer = null;
+      var batch = pendingNodes;
+      pendingNodes = [];
+      purgeBatch(batch);
+    }, 120);
+  }
+
+  try { injectStyle(document); } catch (e) {}
+  document.addEventListener('DOMContentLoaded', function() { schedulePurge(null); });
+  window.addEventListener('load', function() { schedulePurge(null); });
+
+  try {
+    var mo = new MutationObserver(function(mutations) {
+      var added = [];
+      for (var m = 0; m < mutations.length; m++) {
+        var list = mutations[m].addedNodes;
+        for (var j = 0; j < list.length; j++) {
+          if (list[j].nodeType === 1) added.push(list[j]);
+        }
+      }
+      if (added.length > 0) schedulePurge(added);
+    });
+    mo.observe(document.documentElement || document, { childList: true, subtree: true });
+  } catch (e) {}
+})();
+""".trimIndent()
+
+internal fun resolvePreferredServerIndex(
+    servers: List<VideoServer>,
+    preferredAudio: String
+): Int {
+    if (servers.isEmpty()) return 0
+    val matchIdx = if (preferredAudio == "lat") {
+        servers.indexOfFirst { it.isSpanish }
+    } else {
+        servers.indexOfFirst { !it.isSpanish }
+    }
+    return if (matchIdx >= 0) matchIdx else 0
+}
 
 private const val VERDICT_NEUTRAL = 0
 private const val VERDICT_ALLOW_PLAYER = 1
@@ -200,6 +751,50 @@ private fun classifyHost(rawHost: String?): Int {
     return verdict
 }
 
+private fun isSameBaseDomain(hostA: String?, hostB: String?): Boolean {
+    val a = hostA?.lowercase(Locale.US)?.trim().orEmpty()
+    val b = hostB?.lowercase(Locale.US)?.trim().orEmpty()
+    if (a.isBlank() || b.isBlank()) return false
+    if (a == b) return true
+    val partsA = a.split(".")
+    val partsB = b.split(".")
+    if (partsA.size < 2 || partsB.size < 2) return false
+    val rootA = "${partsA[partsA.size - 2]}.${partsA.last()}"
+    val rootB = "${partsB[partsB.size - 2]}.${partsB.last()}"
+    return rootA == rootB
+}
+
+internal fun shouldBlockAdRequest(
+    urlString: String,
+    host: String?,
+    encodedPath: String?,
+    isForMainFrame: Boolean,
+    acceptHeader: String?,
+    serverHost: String?
+): Boolean {
+    val verdict = classifyHost(host)
+    if (verdict == VERDICT_BLOCK_AD) return true
+
+    val lowerUrl = urlString.lowercase(Locale.US)
+    val lowerPath = encodedPath?.lowercase(Locale.US).orEmpty()
+    val isSafeMedia = SAFE_MEDIA_EXTENSIONS.any { lowerPath.endsWith(it) }
+
+    if (!isSafeMedia && AD_URL_PATH_FRAGMENTS.any { lowerUrl.contains(it) }) {
+        return true
+    }
+
+    // Block external HTML sub-iframes from unknown third-party hosts (common floating ad popups)
+    if (!isForMainFrame && acceptHeader?.contains("text/html", ignoreCase = true) == true) {
+        if (verdict != VERDICT_ALLOW_PLAYER && !isSameBaseDomain(host, serverHost)) {
+            val looksLikeEmbed = PLAYER_SUBFRAME_PATHS.any { lowerPath.contains(it) }
+            if (!looksLikeEmbed) {
+                return true
+            }
+        }
+    }
+    return false
+}
+
 @Composable
 fun PlayerScreen(
     doramaSlug: String,
@@ -219,13 +814,25 @@ fun PlayerScreen(
     val context = LocalContext.current
     val activity = context as? Activity
 
-    var selectedServerIdx by remember(episodeSlug) { mutableIntStateOf(0) }
-    var serverInitialized by remember(episodeSlug) { mutableStateOf(false) }
+    var manualServerOverride by remember(episodeSlug) { mutableStateOf<Int?>(null) }
     var reloadNonce by remember(episodeSlug) { mutableIntStateOf(0) }
     var isFullscreen by remember { mutableStateOf(false) }
     var showFullscreenOverlay by remember { mutableStateOf(false) }
     var overlayInteractionTick by remember { mutableIntStateOf(0) }
     var showServerPicker by remember { mutableStateOf(false) }
+
+    val effectivePlaybackState: UiState<EpisodePlaybackData> = when (playbackState) {
+        is UiState.Success -> {
+            if (playbackState.data.episodeSlug == episodeSlug) playbackState else UiState.Loading
+        }
+        else -> playbackState
+    }
+    val currentEpisodeData = (effectivePlaybackState as? UiState.Success)?.data
+    val currentServers = currentEpisodeData?.servers.orEmpty()
+    val autoServerIdx = remember(currentServers, preferredAudio) {
+        resolvePreferredServerIndex(currentServers, preferredAudio)
+    }
+    val selectedServerIdx = manualServerOverride?.takeIf { it in currentServers.indices } ?: autoServerIdx
 
     var pageProgress by remember(episodeSlug, selectedServerIdx, reloadNonce) { mutableIntStateOf(0) }
     var hasWebError by remember(episodeSlug, selectedServerIdx, reloadNonce) { mutableStateOf(false) }
@@ -254,24 +861,9 @@ fun PlayerScreen(
         onSaveProgress(5_000L, 2_400_000L)
     }
 
-    LaunchedEffect(playbackState, episodeSlug) {
-        val success = playbackState as? UiState.Success ?: return@LaunchedEffect
-        val servers = success.data.servers
-        if (!serverInitialized && servers.isNotEmpty()) {
-            val preferredIdx = if (preferredAudio == "lat") {
-                servers.indexOfFirst { it.isSpanish }
-            } else {
-                servers.indexOfFirst { !it.isSpanish }
-            }
-            selectedServerIdx = if (preferredIdx >= 0) preferredIdx else 0
-            serverInitialized = true
-        } else if (selectedServerIdx >= servers.size) {
-            selectedServerIdx = 0
-        }
-    }
-
     fun runVideoJs(jsBody: String, onResult: ((String) -> Unit)? = null) {
         val wv = webViewRef ?: return
+        if (wv.tag == "DESTROYED_WEBVIEW") return
         val wrapped = """
             (function() {
               function findVideo(doc) {
@@ -308,6 +900,7 @@ fun PlayerScreen(
         while (true) {
             delay(15_000L)
             val wv = webViewRef ?: continue
+            if (wv.tag == "DESTROYED_WEBVIEW") continue
             runCatching {
                 wv.evaluateJavascript(
                     """
@@ -501,7 +1094,7 @@ fun PlayerScreen(
                         .background(Color.Black)
                 }
             ) {
-                when (playbackState) {
+                when (effectivePlaybackState) {
                     is UiState.Loading -> {
                         Column(
                             modifier = Modifier.align(Alignment.Center),
@@ -525,7 +1118,7 @@ fun PlayerScreen(
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Text(
-                                text = playbackState.message,
+                                text = effectivePlaybackState.message,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.error
                             )
@@ -543,7 +1136,7 @@ fun PlayerScreen(
                     }
 
                     is UiState.Success -> {
-                        val data = playbackState.data
+                        val data = effectivePlaybackState.data
                         val servers = data.servers
                         val activeServer = servers.getOrNull(selectedServerIdx)
 
@@ -555,7 +1148,7 @@ fun PlayerScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
                                 Text(
-                                    text = "Este capítulo aún no tiene servidores publicados en Doramasflix.",
+                                    text = "Este capítulo aún no tiene servidores disponibles por ahora.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = TextSecondary
                                 )
@@ -925,10 +1518,13 @@ fun PlayerScreen(
                 }
             }
 
-            if (!isHorizontalLayout && playbackState is UiState.Success) {
-                val data = playbackState.data
+            if (!isHorizontalLayout && effectivePlaybackState is UiState.Success) {
+                val data = effectivePlaybackState.data
                 val servers = data.servers
                 val activeServer = servers.getOrNull(selectedServerIdx)
+                val spanishMissingFallback = preferredAudio == "lat" &&
+                    servers.isNotEmpty() &&
+                    servers.none { it.isSpanish }
 
                 Column(
                     modifier = Modifier
@@ -1104,8 +1700,13 @@ fun PlayerScreen(
                                         color = Color.White
                                     )
                                     if (activeServer != null) {
+                                        val serverSubtitle = if (spanishMissingFallback) {
+                                            "${activeServer.serverName} • ${activeServer.languageLabel} (sin Latino en este cap.)"
+                                        } else {
+                                            "${activeServer.serverName} • ${activeServer.languageLabel}"
+                                        }
                                         Text(
-                                            text = "${activeServer.serverName} • ${activeServer.languageLabel}",
+                                            text = serverSubtitle,
                                             style = MaterialTheme.typography.bodySmall,
                                             color = SoftLavender,
                                             maxLines = 1,
@@ -1182,7 +1783,7 @@ fun PlayerScreen(
         }
 
         // In-player Server Picker Modal (works smoothly in both horizontal and vertical)
-        val successData = (playbackState as? UiState.Success)?.data
+        val successData = currentEpisodeData
         if (showServerPicker && successData != null) {
             val servers = successData.servers
             val indexedServers = remember(servers) { servers.mapIndexed { idx, srv -> idx to srv } }
@@ -1260,7 +1861,7 @@ fun PlayerScreen(
                                 selectedServerIdx = selectedServerIdx,
                                 tagPrefix = "server_es",
                                 onSelect = { idx ->
-                                    selectedServerIdx = idx
+                                    manualServerOverride = idx
                                     hasWebError = false
                                     reloadNonce++
                                     showServerPicker = false
@@ -1274,7 +1875,7 @@ fun PlayerScreen(
                                 selectedServerIdx = selectedServerIdx,
                                 tagPrefix = "server_orig",
                                 onSelect = { idx ->
-                                    selectedServerIdx = idx
+                                    manualServerOverride = idx
                                     hasWebError = false
                                     reloadNonce++
                                     showServerPicker = false
@@ -1385,8 +1986,11 @@ private fun AdFreeWebPlayerBox(
     onCustomViewChanged: (View?, WebChromeClient.CustomViewCallback?) -> Unit
 ) {
     val loadKey = "${episodeSlug}_${server.serverId}_${server.directPlayerUrl}_$reloadNonce"
-    var webViewGeneration by remember(episodeSlug, server.serverId, reloadNonce) { mutableIntStateOf(0) }
-    var autoRecoverAttempts by remember(episodeSlug, server.serverId, reloadNonce) { mutableIntStateOf(0) }
+    val serverHost = remember(server.directPlayerUrl) {
+        runCatching { Uri.parse(server.directPlayerUrl).host }.getOrNull()
+    }
+    var webViewGeneration by remember(loadKey) { mutableIntStateOf(0) }
+    var autoRecoverAttempts by remember(loadKey) { mutableIntStateOf(0) }
 
     fun safeDestroyWebView(wv: WebView?) {
         if (wv == null || wv.tag == "DESTROYED_WEBVIEW") return
@@ -1429,6 +2033,10 @@ private fun AdFreeWebPlayerBox(
                         }
                     }
 
+                    isHorizontalScrollBarEnabled = false
+                    isVerticalScrollBarEnabled = false
+                    overScrollMode = View.OVER_SCROLL_NEVER
+
                     settings.apply {
                         javaScriptEnabled = true
                         domStorageEnabled = true
@@ -1439,9 +2047,47 @@ private fun AdFreeWebPlayerBox(
                         allowContentAccess = true
                         loadWithOverviewMode = true
                         useWideViewPort = true
+                        setSupportZoom(false)
+                        builtInZoomControls = false
+                        displayZoomControls = false
+                        setNeedInitialFocus(false)
                         mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                         userAgentString =
                             "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+                    }
+
+                    // Inject popup/ad-overlay shield at document start in main frame AND all sub-iframes
+                    runCatching {
+                        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                            WebViewCompat.addDocumentStartJavaScript(
+                                currentWebView,
+                                AD_SHIELD_JS,
+                                setOf("*")
+                            )
+                        }
+                    }
+
+                    runCatching {
+                        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_VIEW_RENDERER_CLIENT_BASIC_USAGE)) {
+                            WebViewCompat.setWebViewRenderProcessClient(
+                                currentWebView,
+                                object : WebViewRenderProcessClient() {
+                                    override fun onRenderProcessUnresponsive(
+                                        view: WebView,
+                                        renderer: WebViewRenderProcess?
+                                    ) {
+                                        if (autoRecoverAttempts < 1) {
+                                            runCatching { renderer?.terminate() }
+                                        }
+                                    }
+
+                                    override fun onRenderProcessResponsive(
+                                        view: WebView,
+                                        renderer: WebViewRenderProcess?
+                                    ) = Unit
+                                }
+                            )
+                        }
                     }
 
                     webChromeClient = object : WebChromeClient() {
@@ -1456,6 +2102,51 @@ private fun AdFreeWebPlayerBox(
                             resultMsg: Message?
                         ): Boolean {
                             return false
+                        }
+
+                        override fun onJsAlert(
+                            view: WebView?,
+                            url: String?,
+                            message: String?,
+                            result: JsResult?
+                        ): Boolean {
+                            result?.cancel()
+                            return true
+                        }
+
+                        override fun onJsConfirm(
+                            view: WebView?,
+                            url: String?,
+                            message: String?,
+                            result: JsResult?
+                        ): Boolean {
+                            result?.cancel()
+                            return true
+                        }
+
+                        override fun onJsPrompt(
+                            view: WebView?,
+                            url: String?,
+                            message: String?,
+                            defaultValue: String?,
+                            result: JsPromptResult?
+                        ): Boolean {
+                            result?.cancel()
+                            return true
+                        }
+
+                        override fun onJsBeforeUnload(
+                            view: WebView?,
+                            url: String?,
+                            message: String?,
+                            result: JsResult?
+                        ): Boolean {
+                            result?.confirm()
+                            return true
+                        }
+
+                        override fun onPermissionRequest(request: PermissionRequest?) {
+                            runCatching { request?.deny() }
                         }
 
                         override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
@@ -1481,7 +2172,10 @@ private fun AdFreeWebPlayerBox(
                             if (verdict == VERDICT_BLOCK_AD) {
                                 return true
                             }
-                            if (request.isForMainFrame && request.hasGesture() && verdict != VERDICT_ALLOW_PLAYER) {
+                            if (request.isForMainFrame && request.hasGesture() &&
+                                verdict != VERDICT_ALLOW_PLAYER &&
+                                !isSameBaseDomain(uri.host, serverHost)
+                            ) {
                                 return true
                             }
                             return false
@@ -1492,17 +2186,22 @@ private fun AdFreeWebPlayerBox(
                             request: WebResourceRequest?
                         ): WebResourceResponse? {
                             val uri = request?.url ?: return super.shouldInterceptRequest(view, request)
-                            val verdict = classifyHost(uri.host)
-                            if (verdict != VERDICT_ALLOW_PLAYER) {
-                                val isPopunderPath = verdict == VERDICT_NEUTRAL &&
-                                    (uri.encodedPath?.contains("popunder", ignoreCase = true) == true)
-                                if (verdict == VERDICT_BLOCK_AD || isPopunderPath) {
-                                    return WebResourceResponse(
-                                        "text/plain",
-                                        "utf-8",
-                                        ByteArrayInputStream(ByteArray(0))
-                                    )
-                                }
+                            val acceptHeader = request.requestHeaders?.get("Accept")
+                                ?: request.requestHeaders?.get("accept")
+                            if (shouldBlockAdRequest(
+                                    urlString = uri.toString(),
+                                    host = uri.host,
+                                    encodedPath = uri.encodedPath,
+                                    isForMainFrame = request.isForMainFrame,
+                                    acceptHeader = acceptHeader,
+                                    serverHost = serverHost
+                                )
+                            ) {
+                                return WebResourceResponse(
+                                    "text/plain",
+                                    "utf-8",
+                                    ByteArrayInputStream(ByteArray(0))
+                                )
                             }
                             return super.shouldInterceptRequest(view, request)
                         }
@@ -1549,38 +2248,7 @@ private fun AdFreeWebPlayerBox(
                         override fun onPageFinished(view: WebView?, url: String?) {
                             super.onPageFinished(view, url)
                             runCatching {
-                                view?.evaluateJavascript(
-                                    """
-                                    (function() {
-                                      function hardenDoc(doc) {
-                                        if (!doc) return;
-                                        try {
-                                          if (doc.defaultView) {
-                                            doc.defaultView.open = function() { return null; };
-                                            doc.defaultView.alert = function() {};
-                                            doc.defaultView.confirm = function() { return false; };
-                                          }
-                                          var bad = doc.querySelectorAll('#sf-overlay, .sf-overlay, ins, [class*="ad-banner"], [id*="ad-overlay"], a[target="_blank"][style*="fixed"], a[target="_blank"][style*="absolute"]');
-                                          bad.forEach(function(el) {
-                                            if (!el.querySelector('video')) el.remove();
-                                          });
-                                          var v = doc.querySelector('video');
-                                          if (v) {
-                                            v.playsInline = true;
-                                          }
-                                        } catch (e) {}
-                                      }
-                                      hardenDoc(document);
-                                      var frames = document.querySelectorAll('iframe');
-                                      for (var i = 0; i < frames.length; i++) {
-                                        try {
-                                          hardenDoc(frames[i].contentDocument || frames[i].contentWindow.document);
-                                        } catch (e) {}
-                                      }
-                                    })();
-                                    """.trimIndent(),
-                                    null
-                                )
+                                view?.evaluateJavascript(AD_SHIELD_JS, null)
                             }
                         }
                     }
@@ -1591,10 +2259,12 @@ private fun AdFreeWebPlayerBox(
                 }
             },
             update = { view ->
-                onWebViewReady(view)
-                if (view.tag != loadKey) {
-                    loadServerIntoWebView(view, server)
-                    view.tag = loadKey
+                if (view.tag != "DESTROYED_WEBVIEW") {
+                    onWebViewReady(view)
+                    if (view.tag != loadKey) {
+                        loadServerIntoWebView(view, server)
+                        view.tag = loadKey
+                    }
                 }
             },
             onRelease = { released ->

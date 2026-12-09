@@ -91,7 +91,7 @@ class MainViewModel(
 
     val activeProfile: StateFlow<LocalProfileEntity?> = profileRepo.activeProfile.stateIn(
         scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        started = SharingStarted.Eagerly,
         initialValue = null
     )
 
@@ -99,7 +99,7 @@ class MainViewModel(
         .map { it?.preferredAudio ?: "sub" }
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            started = SharingStarted.Eagerly,
             initialValue = "sub"
         )
 
@@ -146,6 +146,7 @@ class MainViewModel(
     private var searchJob: Job? = null
     private var loadMoreExploreJob: Job? = null
     private var detailJob: Job? = null
+    private var seasonJob: Job? = null
     private var playbackJob: Job? = null
     private var lastHomeRefreshMs: Long = 0L
     private var homeDoramasPage: Int = 1
@@ -177,7 +178,7 @@ class MainViewModel(
                     if (err is CancellationException) throw err
                     Log.w(TAG, "Failed to load home feed", err)
                     if (_homeState.value !is UiState.Success) {
-                        val msg = err.localizedMessage ?: "No se pudo conectar con Doramasflix"
+                        val msg = err.localizedMessage ?: "No se pudo cargar el catálogo. Intenta de nuevo."
                         _homeState.value = UiState.Error(msg)
                         if (_exploreItems.value is UiState.Loading) {
                             _exploreItems.value = UiState.Error(msg)
@@ -378,7 +379,8 @@ class MainViewModel(
                     _detailState.value = UiState.Success(detail)
                     val initialSeasonNum = detail.episodes.firstOrNull()?.seasonNumber ?: 1
                     _selectedSeason.value = initialSeasonNum
-                    _seasonEpisodes.value = detail.episodes
+                    val initialMatches = detail.episodes.filter { it.seasonNumber == initialSeasonNum }
+                    _seasonEpisodes.value = if (initialMatches.isNotEmpty()) initialMatches else detail.episodes
                 }
                 .onFailure { err ->
                     if (err is CancellationException) throw err
@@ -393,13 +395,16 @@ class MainViewModel(
 
     fun selectSeason(seasonNumber: Int) {
         val detail = (_detailState.value as? UiState.Success)?.data ?: return
+        seasonJob?.cancel()
         _selectedSeason.value = seasonNumber
         val matchingInitial = detail.episodes.filter { it.seasonNumber == seasonNumber }
         if (matchingInitial.isNotEmpty()) {
+            _isLoadingSeason.value = false
             _seasonEpisodes.value = matchingInitial
             return
         }
-        viewModelScope.launch {
+        _seasonEpisodes.value = emptyList()
+        seasonJob = viewModelScope.launch {
             _isLoadingSeason.value = true
             runCatching {
                 client.fetchSeasonEpisodes(
@@ -410,7 +415,8 @@ class MainViewModel(
                 )
             }.onSuccess { list ->
                 _seasonEpisodes.value = list
-            }.onFailure {
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
                 _seasonEpisodes.value = emptyList()
             }
             _isLoadingSeason.value = false
@@ -424,8 +430,14 @@ class MainViewModel(
         posterUrl: String
     ) {
         playbackJob?.cancel()
-        playbackJob = viewModelScope.launch {
+        val currentSuccess = (_playbackState.value as? UiState.Success)?.data
+        if (currentSuccess?.episodeSlug != episodeSlug) {
             _playbackState.value = UiState.Loading
+        }
+        playbackJob = viewModelScope.launch {
+            if (currentSuccess?.episodeSlug != episodeSlug) {
+                _playbackState.value = UiState.Loading
+            }
             runCatching {
                 client.fetchEpisodePlayback(
                     episodeSlug = episodeSlug,
@@ -515,8 +527,14 @@ class MainViewModel(
     }
 
     fun setPreferredAudio(audio: String) {
+        val cleanAudio = if (audio == "lat") "lat" else "sub"
         viewModelScope.launch {
-            profileRepo.setPreferredAudio(audio)
+            profileRepo.setPreferredAudio(cleanAudio)
+            _statusBanner.value = if (cleanAudio == "lat") {
+                "Audio preferido: Español (si está disponible)"
+            } else {
+                "Audio preferido: Idioma Original (Sub)"
+            }
         }
     }
 
