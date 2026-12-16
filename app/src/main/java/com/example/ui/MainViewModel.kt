@@ -398,12 +398,13 @@ class MainViewModel(
         seasonJob?.cancel()
         _selectedSeason.value = seasonNumber
         val matchingInitial = detail.episodes.filter { it.seasonNumber == seasonNumber }
-        if (matchingInitial.isNotEmpty()) {
+        val expectedCount = detail.seasons.firstOrNull { it.seasonNumber == seasonNumber }?.numberOfEpisodes ?: 0
+        if (matchingInitial.isNotEmpty() && (expectedCount <= 0 || matchingInitial.size >= expectedCount)) {
             _isLoadingSeason.value = false
             _seasonEpisodes.value = matchingInitial
             return
         }
-        _seasonEpisodes.value = emptyList()
+        _seasonEpisodes.value = matchingInitial
         seasonJob = viewModelScope.launch {
             _isLoadingSeason.value = true
             runCatching {
@@ -414,10 +415,16 @@ class MainViewModel(
                     seasonNumber = seasonNumber
                 )
             }.onSuccess { list ->
-                _seasonEpisodes.value = list
+                val merged = DoramasflixClient.mergeEpisodeLists(
+                    primary = matchingInitial,
+                    secondary = list,
+                    fallbackStill = detail.posterUrl
+                )
+                if (merged.isNotEmpty()) {
+                    _seasonEpisodes.value = merged
+                }
             }.onFailure { err ->
                 if (err is CancellationException) throw err
-                _seasonEpisodes.value = emptyList()
             }
             _isLoadingSeason.value = false
         }
@@ -447,8 +454,8 @@ class MainViewModel(
                 )
             }.onSuccess { data ->
                 val detail = (_detailState.value as? UiState.Success)?.data
-                val merged = if (detail != null && detail.slug == doramaSlug && detail.episodes.isNotEmpty()) {
-                    val combined = (detail.episodes + data.siblingEpisodes)
+                val merged = if (detail != null && detail.slug == doramaSlug) {
+                    val combined = (detail.episodes + _seasonEpisodes.value + data.siblingEpisodes)
                         .distinctBy { it.slug }
                         .sortedWith(compareBy({ it.seasonNumber }, { it.episodeNumber }))
                     val idx = combined.indexOfFirst { it.slug == episodeSlug }

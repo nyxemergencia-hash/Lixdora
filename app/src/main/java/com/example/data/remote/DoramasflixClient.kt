@@ -510,6 +510,81 @@ class DoramasflixClient(
                 .replace("&gt;", ">")
                 .replace("&nbsp;", " ")
         }
+
+        private fun optCleanStringStatic(obj: JSONObject, key: String): String {
+            if (obj.isNull(key)) return ""
+            val value = obj.optString(key, "").trim()
+            return if (value.equals("null", ignoreCase = true)) "" else value
+        }
+
+        internal fun parseGraphQlEpisodesArray(
+            items: JSONArray?,
+            doramaTitle: String,
+            fallbackStill: String,
+            defaultSeasonNumber: Int
+        ): List<EpisodeItem> {
+            if (items == null || items.length() == 0) return emptyList()
+            return buildList(items.length()) {
+                for (i in 0 until items.length()) {
+                    val obj = items.optJSONObject(i) ?: continue
+                    val epSlug = optCleanStringStatic(obj, "slug")
+                    if (epSlug.isBlank()) continue
+                    val epNum = obj.optInt("episode_number", i + 1)
+                    val sNum = obj.optInt("season_number", defaultSeasonNumber)
+                    val rawTitle = optCleanStringStatic(obj, "name_es")
+                        .ifBlank { optCleanStringStatic(obj, "name") }
+                        .ifBlank { "$doramaTitle ${sNum}x$epNum" }
+                    val stillPath = optCleanStringStatic(obj, "still_path")
+                    val stillUrl = if (stillPath.isNotBlank()) toTmdbUrlStatic(stillPath, "w342") else fallbackStill
+                    add(
+                        EpisodeItem(
+                            id = optCleanStringStatic(obj, "_id").ifBlank { epSlug },
+                            slug = epSlug,
+                            title = decodeHtmlEntitiesStatic(rawTitle),
+                            seasonNumber = sNum,
+                            episodeNumber = epNum,
+                            stillUrl = stillUrl,
+                            dateString = optCleanStringStatic(obj, "date_string"),
+                            href = "/capitulos/$epSlug"
+                        )
+                    )
+                }
+            }
+        }
+
+        internal fun mergeEpisodeLists(
+            primary: List<EpisodeItem>,
+            secondary: List<EpisodeItem>,
+            fallbackStill: String
+        ): List<EpisodeItem> {
+            if (primary.isEmpty() && secondary.isEmpty()) return emptyList()
+            val bySlug = LinkedHashMap<String, EpisodeItem>()
+            for (item in primary + secondary) {
+                if (item.slug.isBlank()) continue
+                val existing = bySlug[item.slug]
+                if (existing == null) {
+                    bySlug[item.slug] = item
+                } else {
+                    val pickStill = when {
+                        existing.stillUrl.isNotBlank() && existing.stillUrl != fallbackStill -> existing.stillUrl
+                        item.stillUrl.isNotBlank() -> item.stillUrl
+                        else -> existing.stillUrl
+                    }
+                    val pickDate = existing.dateString.ifBlank { item.dateString }
+                    val pickTitle = if (existing.title.isNotBlank() && existing.title != existing.slug) {
+                        existing.title
+                    } else {
+                        item.title.ifBlank { existing.title }
+                    }
+                    bySlug[item.slug] = existing.copy(
+                        title = pickTitle,
+                        stillUrl = pickStill,
+                        dateString = pickDate
+                    )
+                }
+            }
+            return bySlug.values.sortedWith(compareBy({ it.seasonNumber }, { it.episodeNumber }))
+        }
     }
 
     private suspend fun fetchHtml(
@@ -1146,7 +1221,25 @@ class DoramasflixClient(
             }
 
             val section = if (contentType == "pelicula") "peliculas" else "doramas"
-            val html = fetchHtml("$BASE_URL/$section/$slug", useCache = true)
+            val (html, prefetchedSerieId) = coroutineScope {
+                val htmlDef = async { fetchHtml("$BASE_URL/$section/$slug", useCache = true) }
+                val serieIdDef = async {
+                    if (contentType == "dorama") {
+                        withTimeoutOrNull(SECONDARY_PAGE_TIMEOUT_MS) {
+                            runCatching {
+                                executeGraphQl(
+                                    GQL_DETAIL_DORAMA_SLUG,
+                                    JSONObject().put("slug", slug)
+                                )?.optJSONObject("detailDorama")
+                                    ?.let { optCleanStringStatic(it, "_id") }
+                            }.getOrNull()
+                        }
+                    } else {
+                        null
+                    }
+                }
+                htmlDef.await() to serieIdDef.await()
+            }
             val rsc = extractRscPayload(html)
 
             val title = extractDetailTitle(html, rsc, slug)
@@ -1159,16 +1252,26 @@ class DoramasflixClient(
             val status = extractStatus(html)
             val year = extractYear(html, rsc)
             val seasons = extractSeasons(rsc)
-            var episodes = extractEpisodesFromDetail(rsc, html, posterUrl, slug, title, contentType)
-            if (contentType == "dorama" && episodes.isEmpty()) {
+            val rscEpisodes = extractEpisodesFromDetail(rsc, html, posterUrl, slug, title, contentType)
+            val initialSeasonNum = rscEpisodes.firstOrNull()?.seasonNumber
+                ?: seasons.firstOrNull()?.seasonNumber
+                ?: 1
+
+            var episodes = rscEpisodes
+            if (contentType == "dorama") {
                 val gqlEpisodes = fetchSeasonEpisodesViaGraphQl(
                     doramaSlug = slug,
                     doramaTitle = title,
                     fallbackStill = posterUrl,
-                    seasonNumber = seasons.firstOrNull()?.seasonNumber ?: 1
+                    seasonNumber = initialSeasonNum,
+                    knownSerieId = prefetchedSerieId
                 )
                 if (gqlEpisodes.isNotEmpty()) {
-                    episodes = gqlEpisodes
+                    episodes = mergeEpisodeLists(
+                        primary = rscEpisodes,
+                        secondary = gqlEpisodes,
+                        fallbackStill = posterUrl
+                    )
                 }
             }
 
@@ -1184,7 +1287,7 @@ class DoramasflixClient(
                 status = status,
                 rating = rating,
                 genres = genres,
-                seasons = seasons.ifEmpty { listOf(SeasonInfo(1, episodes.size.coerceAtLeast(1))) },
+                seasons = seasons.ifEmpty { listOf(SeasonInfo(initialSeasonNum, episodes.size.coerceAtLeast(1))) },
                 episodes = episodes
             ).also { detail ->
                 if (detailCache.size >= 16) detailCache.clear()
@@ -1198,6 +1301,15 @@ class DoramasflixClient(
         fallbackStill: String,
         seasonNumber: Int
     ): List<EpisodeItem> = withContext(Dispatchers.Default) {
+        val gqlEpisodes = fetchSeasonEpisodesViaGraphQl(
+            doramaSlug = doramaSlug,
+            doramaTitle = doramaTitle,
+            fallbackStill = fallbackStill,
+            seasonNumber = seasonNumber
+        )
+        if (gqlEpisodes.isNotEmpty()) {
+            return@withContext gqlEpisodes
+        }
         val probeSlug = "$doramaSlug-${seasonNumber}x1"
         val html = runCatching { fetchHtml("$BASE_URL/capitulos/$probeSlug") }.getOrNull().orEmpty()
         if (html.isNotBlank()) {
@@ -1207,7 +1319,7 @@ class DoramasflixClient(
                 return@withContext parsed.sortedBy { it.episodeNumber }
             }
         }
-        fetchSeasonEpisodesViaGraphQl(doramaSlug, doramaTitle, fallbackStill, seasonNumber)
+        emptyList()
     }
 
     suspend fun fetchEpisodePlayback(
@@ -1247,9 +1359,30 @@ class DoramasflixClient(
         val curSeason = currentParsed?.groupValues?.get(1)?.toIntOrNull() ?: 1
         val curEp = currentParsed?.groupValues?.get(2)?.toIntOrNull() ?: 1
 
-        val sortedSiblings = siblingsFromHtml
+        var sortedSiblings = siblingsFromHtml
             .distinctBy { it.slug }
             .sortedWith(compareBy({ it.seasonNumber }, { it.episodeNumber }))
+
+        val initialCurIdx = sortedSiblings.indexOfFirst { it.slug == episodeSlug }
+        val needsFullSeasonSiblings = currentParsed != null &&
+            cleanDoramaSlug.isNotBlank() &&
+            (initialCurIdx == -1 || initialCurIdx == sortedSiblings.lastIndex) &&
+            sortedSiblings.size <= 12
+        if (needsFullSeasonSiblings) {
+            val gqlSiblings = fetchSeasonEpisodesViaGraphQl(
+                doramaSlug = cleanDoramaSlug,
+                doramaTitle = doramaTitle,
+                fallbackStill = fallbackStill,
+                seasonNumber = curSeason
+            )
+            if (gqlSiblings.isNotEmpty()) {
+                sortedSiblings = mergeEpisodeLists(
+                    primary = sortedSiblings,
+                    secondary = gqlSiblings,
+                    fallbackStill = fallbackStill
+                )
+            }
+        }
 
         val curIdx = sortedSiblings.indexOfFirst { it.slug == episodeSlug }
         val prevEp = when {
@@ -1331,56 +1464,53 @@ class DoramasflixClient(
         doramaSlug: String,
         doramaTitle: String,
         fallbackStill: String,
-        seasonNumber: Int
-    ): List<EpisodeItem> = withTimeoutOrNull(SECONDARY_PAGE_TIMEOUT_MS) {
+        seasonNumber: Int,
+        knownSerieId: String? = null
+    ): List<EpisodeItem> = withTimeoutOrNull(12_000L) {
         runCatching {
-            val detailData = executeGraphQl(
-                GQL_DETAIL_DORAMA_SLUG,
-                JSONObject().put("slug", doramaSlug)
-            )
-            val serieId = detailData?.optJSONObject("detailDorama")
-                ?.optString("_id")
-                ?.trim()
-                .orEmpty()
+            val serieId = knownSerieId?.takeIf { it.isNotBlank() } ?: run {
+                val detailData = executeGraphQl(
+                    GQL_DETAIL_DORAMA_SLUG,
+                    JSONObject().put("slug", doramaSlug)
+                )
+                detailData?.optJSONObject("detailDorama")
+                    ?.let { optCleanStringStatic(it, "_id") }
+                    .orEmpty()
+            }
             if (serieId.isBlank()) return@runCatching emptyList()
 
-            val pagData = executeGraphQl(
-                GQL_PAGINATION_EPISODE,
-                JSONObject()
-                    .put("page", 1)
-                    .put("limit", 100)
-                    .put("serie_id", serieId)
-                    .put("season_number", seasonNumber)
-            )
-            val items = pagData?.optJSONObject("paginationEpisode")
-                ?.optJSONArray("items") ?: return@runCatching emptyList()
+            val collectedBySlug = LinkedHashMap<String, EpisodeItem>()
+            var page = 1
+            val maxPages = 25
+            while (page <= maxPages) {
+                val pagData = executeGraphQl(
+                    GQL_PAGINATION_EPISODE,
+                    JSONObject()
+                        .put("page", page)
+                        .put("limit", 100)
+                        .put("serie_id", serieId)
+                        .put("season_number", seasonNumber)
+                )
+                val items = pagData?.optJSONObject("paginationEpisode")
+                    ?.optJSONArray("items") ?: break
+                if (items.length() == 0) break
 
-            buildList(items.length()) {
-                for (i in 0 until items.length()) {
-                    val obj = items.optJSONObject(i) ?: continue
-                    val epSlug = obj.optString("slug").trim()
-                    if (epSlug.isBlank()) continue
-                    val epNum = obj.optInt("episode_number", i + 1)
-                    val sNum = obj.optInt("season_number", seasonNumber)
-                    val rawTitle = obj.optString("name_es")
-                        .ifBlank { obj.optString("name") }
-                        .ifBlank { "$doramaTitle ${sNum}x$epNum" }
-                    val stillPath = obj.optString("still_path").trim()
-                    val stillUrl = if (stillPath.isNotBlank()) toTmdbUrl(stillPath, "w342") else fallbackStill
-                    add(
-                        EpisodeItem(
-                            id = obj.optString("_id", epSlug),
-                            slug = epSlug,
-                            title = decodeHtmlEntities(rawTitle),
-                            seasonNumber = sNum,
-                            episodeNumber = epNum,
-                            stillUrl = stillUrl,
-                            dateString = obj.optString("date_string"),
-                            href = "/capitulos/$epSlug"
-                        )
-                    )
+                val parsedPage = parseGraphQlEpisodesArray(
+                    items = items,
+                    doramaTitle = doramaTitle,
+                    fallbackStill = fallbackStill,
+                    defaultSeasonNumber = seasonNumber
+                )
+                var addedInPage = 0
+                for (ep in parsedPage) {
+                    if (collectedBySlug.putIfAbsent(ep.slug, ep) == null) {
+                        addedInPage++
+                    }
                 }
-            }.distinctBy { it.slug }.sortedBy { it.episodeNumber }
+                if (addedInPage == 0) break
+                page++
+            }
+            collectedBySlug.values.sortedBy { it.episodeNumber }
         }.getOrDefault(emptyList())
     }.orEmpty()
 
